@@ -279,6 +279,7 @@ impl eframe::App for AsterionApp {
                         ui.add_space(4.0);
                     });
 
+                    let profile: &DeviceProfile = &PROFILES[self.selected_device];
                     ui.add_space(16.0);
                     ui.add_space(16.0);
                     ui.group(|ui| {

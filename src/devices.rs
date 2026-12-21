@@ -1,3 +1,4 @@
+#[derive(Clone, Copy)]
 pub struct DeviceProfile {
     pub name: &'static str,
     pub identifier: &'static str,
