@@ -97,7 +97,7 @@ impl eframe::App for AsterionApp {
                         .color(egui::Color32::from_rgb(205, 205, 211)));
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
-                        ui.label(egui::RichText::new("ASTERION").size(15.0).strong().letter_spacing(2.0));
+                        ui.label(egui::RichText::new("ASTERION").size(15.0).strong().extra_letter_spacing(2.0));
                         ui.label(egui::RichText::new("iOS RESEARCH WORKSPACE").size(9.0)
                             .color(egui::Color32::from_rgb(135, 135, 143)));
                     });
@@ -188,11 +188,11 @@ impl eframe::App for AsterionApp {
                             ui.add_space(12.0);
                             ui.label(egui::RichText::new("CHIP").size(9.0).strong()
                                 .color(egui::Color32::from_rgb(135, 135, 143)));
-                            ui.label(&profile.soc);
+                            ui.label(profile.soc);
                             ui.add_space(12.0);
                             ui.label(egui::RichText::new("ARCH").size(9.0).strong()
                                 .color(egui::Color32::from_rgb(135, 135, 143)));
-                            ui.label(&profile.architecture);
+                            ui.label(profile.architecture);
                         });
                         ui.add_space(4.0);
                     });
@@ -212,7 +212,7 @@ impl eframe::App for AsterionApp {
                     });
                     ui.add_space(10.0);
 
-                    if let Some(info) = &self.firmware {
+                    let profile: &DeviceProfile = &PROFILES[self.selected_device];\n\n                    if let Some(info) = &self.firmware {
                         ui.group(|ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
