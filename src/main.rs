@@ -171,10 +171,10 @@ impl eframe::App for AsterionApp {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 egui::ComboBox::from_id_salt("device_picker")
                                     .width(210.0)
-                                    .selected_text(PROFILES[self.selected_device].name)
+                                    .selected_text(format!("{}  ·  {}", PROFILES[self.selected_device].name, PROFILES[self.selected_device].soc))
                                     .show_ui(ui, |ui| {
                                         for (index, profile) in PROFILES.iter().enumerate() {
-                                            ui.selectable_value(&mut self.selected_device, index, profile.name);
+                                            ui.selectable_value(&mut self.selected_device, index, format!("{}  ·  {}", profile.name, profile.soc));
                                         }
                                     });
                             });
@@ -212,7 +212,9 @@ impl eframe::App for AsterionApp {
                     });
                     ui.add_space(10.0);
 
-                    let profile: &DeviceProfile = &PROFILES[self.selected_device];\n\n                    if let Some(info) = &self.firmware {
+                    let profile: &DeviceProfile = &PROFILES[self.selected_device];
+
+                    if let Some(info) = &self.firmware {
                         ui.group(|ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
@@ -280,6 +282,43 @@ impl eframe::App for AsterionApp {
                             ui.add_space(10.0);
                         });
                     }
+
+                    ui.add_space(18.0);
+                    ui.heading(egui::RichText::new("Jailbreak compatibility").size(18.0).strong());
+                    ui.label(egui::RichText::new("Known public jailbreak support by device and firmware. A research demo or kernel exploit is not a released jailbreak.")
+                        .size(11.0).color(egui::Color32::from_rgb(150, 150, 158)));
+                    ui.add_space(8.0);
+                    ui.group(|ui| {
+                        ui.set_min_width(ui.available_width());
+                        let (supported, tool, unavailable) = match profile.identifier {
+                            "iPhone9,1" => ("iOS 15.0–15.8.8", "palera1n (checkm8)", "Other iOS versions: not supported on this model."),
+                            "iPhone10,3" => ("iOS 15.0–16.7.16", "palera1n (checkm8)", "iOS 17 and newer: no public jailbreak."),
+                            "iPhone13,2" => ("iOS 15.0–17.3.1", "Dopamine 3", "iOS 17.4 and newer: no public jailbreak."),
+                            "iPhone14,7" => ("iOS 16.0–17.3.1", "Dopamine 3", "iOS 17.4 and newer: no public jailbreak."),
+                            "iPhone17,3" => ("None currently known", "No public jailbreak", "No publicly released jailbreak for this device."),
+                            _ => ("Unconfirmed", "Unknown", "Check the exact device and build before assuming support."),
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("DEVICE").size(9.0).strong()
+                                .color(egui::Color32::from_rgb(135, 135, 143)));
+                            ui.label(egui::RichText::new(profile.name).strong());
+                            ui.add_space(10.0);
+                            ui.label(egui::RichText::new("CHIP").size(9.0).strong()
+                                .color(egui::Color32::from_rgb(135, 135, 143)));
+                            ui.label(profile.soc);
+                        });
+                        ui.separator();
+                        ui.label(egui::RichText::new("PUBLICALLY JAILBREAKABLE").size(9.0).strong()
+                            .color(egui::Color32::from_rgb(135, 135, 143)));
+                        ui.label(egui::RichText::new(supported).size(14.0).strong());
+                        ui.label(format!("Tool: {tool}"));
+                        ui.add_space(3.0);
+                        ui.label(egui::RichText::new(unavailable).size(11.0)
+                            .color(egui::Color32::from_rgb(165, 165, 172)));
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new("Compatibility is firmware-specific; this is a reference guide, not a jailbreak installer.")
+                            .size(10.0).color(egui::Color32::from_rgb(130, 130, 138)));
+                    });
 
                     ui.add_space(18.0);
                     ui.heading(egui::RichText::new("Boot environment").size(18.0).strong());
