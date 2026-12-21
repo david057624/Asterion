@@ -1,0 +1,13 @@
+[package]
+name = "asterion"
+version = "0.1.0"
+edition = "2021"
+description = "Experimental iPhone firmware research and emulation platform"
+license = "MIT"
+
+[dependencies]
+anyhow = "1.0"
+eframe = "0.31"
+plist = "1.7"
+rfd = "0.15"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
