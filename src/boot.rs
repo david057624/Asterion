@@ -51,6 +51,10 @@ fn setup_and_clone() -> String {
     format!(r#"set -euo pipefail
 sudo apt-get update
 sudo apt-get install -y build-essential clang lld lz4 python3 git make qemu-system-arm qemu-system-gui qemu-efi-aarch64 7zip util-linux curl xz-utils
+# Ubuntu may expose 7-Zip as 7zz; HakiOS unpack.sh calls the legacy 7z name.
+if ! command -v 7z >/dev/null 2>&1 && command -v 7zz >/dev/null 2>&1; then
+  sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
+fi
 if [ ! -d "{dir}/.git" ]; then
   git clone "{url}" "{dir}"
 fi
