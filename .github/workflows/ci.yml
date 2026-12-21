@@ -16,3 +16,12 @@ jobs:
         run: cargo check --all-targets
       - name: Test
         run: cargo test --all-targets
+      - name: Build Windows release
+        run: cargo build --release
+      - name: Upload Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: asterion-windows-x64
+          path: target/release/asterion.exe
+          if-no-files-found: error
+          retention-days: 14
