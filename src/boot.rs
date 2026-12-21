@@ -75,7 +75,25 @@ pub fn launch_ios16_5(ipsw_path: &Path) -> Result<()> {
     }
     let path = ipsw_path.to_str().context("Firmware path is not valid Unicode")?;
     let script = format!(
-        "{}\nIPSW_WIN={}\nIPSW=$(wslpath -a \"$IPSW_WIN\")\necho '\\nAsterion: extracting iPhone X iOS 16.5 (20F66) from the IPSW…'\nsysimage/unpack.sh \"$IPSW\"\necho '\\nAsterion: building APFS system images from HakiOS prebuilt userland…'\nPREBUILT=1 REST=1 userland/build.sh\necho '\\nAsterion: building the iPhone-identity-aware EFI loader…'\nmake loader\nmkdir -p logs\necho '\\nAsterion: launching Darwin 16.5 in QEMU. The screen may remain black for several minutes.'\nif [ -n \"\${WAYLAND_DISPLAY:-}\" ] || [ -n \"\${DISPLAY:-}\" ]; then\n  qemu/run-darwin.sh 1200 -display gtk 2>&1 | tee logs/qemu.log\nelse\n  echo 'WSLg display not detected; starting VNC on localhost:5900 instead.'\n  qemu/run-darwin.sh 1200 -display vnc=127.0.0.1:0 2>&1 | tee logs/qemu.log\nfi\necho '\\nAsterion: QEMU session ended. Logs: logs/qemu.log. Press Enter to close.'\nread",
+        r#"{} 
+IPSW_WIN={}
+IPSW=$(wslpath -a "$IPSW_WIN")
+echo 'Asterion: extracting iPhone X iOS 16.5 (20F66) from the IPSW…'
+sysimage/unpack.sh "$IPSW"
+echo 'Asterion: building APFS system images from HakiOS prebuilt userland…'
+PREBUILT=1 REST=1 userland/build.sh
+echo 'Asterion: building the iPhone-identity-aware EFI loader…'
+make loader
+mkdir -p logs
+echo 'Asterion: launching Darwin 16.5 in QEMU. The screen may remain black for several minutes.'
+if [ -n "${{WAYLAND_DISPLAY:-}}" ] || [ -n "${{DISPLAY:-}}" ]; then
+  qemu/run-darwin.sh 1200 -display gtk 2>&1 | tee logs/qemu.log
+else
+  echo 'WSLg display not detected; starting VNC on localhost:5900 instead.'
+  qemu/run-darwin.sh 1200 -display vnc=127.0.0.1:0 2>&1 | tee logs/qemu.log
+fi
+echo 'Asterion: QEMU session ended. Logs: logs/qemu.log. Press Enter to close.'
+read"#,
         setup_and_clone(),
         shell_quote(path)
     );
