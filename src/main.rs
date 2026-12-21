@@ -6,13 +6,24 @@ use eframe::egui;
 use firmware::{inspect_ipsw, FirmwareInfo};
 use std::path::PathBuf;
 
-#[derive(Default)]
 struct AsterionApp {
     selected_device: usize,
     firmware_path: Option<PathBuf>,
     firmware: Option<FirmwareInfo>,
     status: String,
     error: Option<String>,
+}
+
+impl Default for AsterionApp {
+    fn default() -> Self {
+        Self {
+            selected_device: 0,
+            firmware_path: None,
+            firmware: None,
+            status: "Ready · no firmware loaded".into(),
+            error: None,
+        }
+    }
 }
 
 impl AsterionApp {
@@ -24,140 +35,287 @@ impl AsterionApp {
             return;
         };
 
-        self.status = "Inspecting IPSW…".into();
+        self.status = "Inspecting firmware…".into();
         self.error = None;
 
         match inspect_ipsw(&path) {
             Ok(info) => {
                 self.status = format!(
-                    "Read firmware metadata: {} ({})",
-                    info.version.as_deref().unwrap_or("unknown iOS version"),
-                    info.build.as_deref().unwrap_or("unknown build")
+                    "Firmware loaded · {} ({})",
+                    info.version.as_deref().unwrap_or("Unknown iOS"),
+                    info.build.as_deref().unwrap_or("Unknown build")
                 );
                 self.firmware_path = Some(path);
                 self.firmware = Some(info);
             }
             Err(err) => {
-                self.status.clear();
+                self.status = "Firmware inspection failed".into();
                 self.error = Some(format!("{err:#}"));
             }
         }
     }
 }
 
+fn apply_theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = egui::Color32::from_rgb(24, 24, 26);
+    visuals.window_fill = egui::Color32::from_rgb(29, 29, 32);
+    visuals.extreme_bg_color = egui::Color32::from_rgb(17, 17, 19);
+    visuals.faint_bg_color = egui::Color32::from_rgb(37, 37, 40);
+    visuals.override_text_color = Some(egui::Color32::from_rgb(232, 232, 235));
+    visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(31, 31, 34);
+    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(48, 48, 52);
+    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(65, 65, 70);
+    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(83, 83, 89);
+    visuals.widgets.noninteractive.fg_stroke.color = egui::Color32::from_rgb(190, 190, 196);
+    visuals.widgets.inactive.fg_stroke.color = egui::Color32::from_rgb(220, 220, 224);
+    visuals.widgets.hovered.fg_stroke.color = egui::Color32::WHITE;
+    visuals.selection.bg_fill = egui::Color32::from_rgb(91, 91, 100);
+    visuals.selection.stroke.color = egui::Color32::WHITE;
+    visuals.window_stroke.color = egui::Color32::from_rgb(58, 58, 63);
+    ctx.set_visuals(visuals);
+}
+
+fn section_title(ui: &mut egui::Ui, eyebrow: &str, title: &str) {
+    ui.label(egui::RichText::new(eyebrow.to_uppercase())
+        .size(10.0).strong().color(egui::Color32::from_rgb(145, 145, 153)));
+    ui.add_space(3.0);
+    ui.heading(egui::RichText::new(title).size(22.0).strong());
+}
+
 impl eframe::App for AsterionApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("ASTERION");
-                ui.label("Experimental iPhone firmware research platform");
-            });
-        });
+        apply_theme(ctx);
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(12.0);
-            ui.heading("Virtual device");
-
-            egui::ComboBox::from_label("iPhone model")
-                .selected_text(PROFILES[self.selected_device].name)
-                .show_ui(ui, |ui| {
-                    for (index, profile) in PROFILES.iter().enumerate() {
-                        ui.selectable_value(&mut self.selected_device, index, profile.name);
-                    }
+        egui::TopBottomPanel::top("topbar")
+            .exact_height(58.0)
+            .frame(egui::Frame::default().fill(egui::Color32::from_rgb(20, 20, 22)))
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(14.0);
+                    ui.label(egui::RichText::new("◈").size(23.0).strong()
+                        .color(egui::Color32::from_rgb(205, 205, 211)));
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("ASTERION").size(15.0).strong().letter_spacing(2.0));
+                        ui.label(egui::RichText::new("iOS RESEARCH WORKSPACE").size(9.0)
+                            .color(egui::Color32::from_rgb(135, 135, 143)));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(16.0);
+                        ui.label(egui::RichText::new("DEVELOPMENT BUILD").size(10.0).strong()
+                            .color(egui::Color32::from_rgb(170, 170, 178)));
+                    });
                 });
-
-            let profile: &DeviceProfile = &PROFILES[self.selected_device];
-            ui.group(|ui| {
-                ui.label(format!("Hardware identifier: {}", profile.identifier));
-                ui.label(format!("SoC: {}", profile.soc));
-                ui.label(format!("CPU architecture: {}", profile.architecture));
             });
 
-            ui.add_space(18.0);
-            ui.heading("Firmware library");
-            if ui.button("Import IPSW…").clicked() {
-                self.import_ipsw();
-            }
-
-            if let Some(path) = &self.firmware_path {
-                ui.label(format!("Selected file: {}", path.display()));
-            }
-
-            if let Some(info) = &self.firmware {
-                ui.label(format!("iOS version: {}", info.version.as_deref().unwrap_or("Unknown")));
-                ui.label(format!("Build: {}", info.build.as_deref().unwrap_or("Unknown")));
-                ui.label(format!(
-                    "Supported products: {}",
-                    if info.product_types.is_empty() { "Not listed".into() } else { info.product_types.join(", ") }
-                ));
-
-                let compatible = info.product_types.iter().any(|p| p == profile.identifier);
-                if compatible {
-                    ui.colored_label(egui::Color32::GREEN, "The manifest lists this device identifier.");
-                } else {
-                    ui.colored_label(egui::Color32::YELLOW, "No exact match for this device identifier was found.");
-                }
-
+        egui::SidePanel::left("sidebar")
+            .exact_width(204.0)
+            .resizable(false)
+            .frame(egui::Frame::default()
+                .fill(egui::Color32::from_rgb(21, 21, 23))
+                .inner_margin(egui::Margin::same(14)))
+            .show(ctx, |ui| {
+                ui.add_space(12.0);
+                ui.label(egui::RichText::new("WORKSPACE").size(10.0).strong()
+                    .color(egui::Color32::from_rgb(125, 125, 133)));
+                ui.add_space(9.0);
+                ui.add(egui::Button::new(egui::RichText::new("▦   Overview").strong())
+                    .fill(egui::Color32::from_rgb(53, 53, 58))
+                    .min_size(egui::vec2(ui.available_width(), 36.0)));
+                ui.add_space(20.0);
+                ui.label(egui::RichText::new("CONFIGURATION").size(10.0).strong()
+                    .color(egui::Color32::from_rgb(125, 125, 133)));
+                ui.add_space(9.0);
+                ui.label("▣   Device profiles");
                 ui.add_space(10.0);
-                ui.heading("Boot component inventory");
-                ui.label(format!(
-                    "{} build identities · {} unique manifest components",
-                    info.identity_count,
-                    info.components.len()
-                ));
+                ui.label("▤   Firmware library");
+                ui.add_space(20.0);
+                ui.label(egui::RichText::new("EMULATION").size(10.0).strong()
+                    .color(egui::Color32::from_rgb(125, 125, 133)));
+                ui.add_space(9.0);
+                ui.add_enabled(false, egui::Label::new("▷   Boot environment"));
+                ui.add_enabled(false, egui::Label::new("▧   Virtual hardware"));
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.separator();
+                    ui.label(egui::RichText::new("ASTERION  ·  v0.1.0-dev").size(10.0)
+                        .color(egui::Color32::from_rgb(130, 130, 138)));
+                    ui.label(egui::RichText::new("Experimental project").size(10.0)
+                        .color(egui::Color32::from_rgb(105, 105, 113)));
+                });
+            });
 
-                let required = ["iBSS", "iBEC", "KernelCache", "DeviceTree"];
-                let present = required.iter().filter(|name| {
-                    info.components.iter().any(|component| component.name == **name)
-                }).count();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::default()
+                .fill(egui::Color32::from_rgb(26, 26, 29))
+                .inner_margin(egui::Margin::same(24)))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    section_title(ui, "Workspace / Overview", "Device workspace");
+                    ui.label(egui::RichText::new("Choose a target device and inspect its iOS firmware.")
+                        .size(13.0).color(egui::Color32::from_rgb(157, 157, 165)));
+                    ui.add_space(20.0);
 
-                ui.label(format!("Core boot components listed: {present}/{}", required.len()));
-                if present == required.len() && compatible {
-                    ui.colored_label(
-                        egui::Color32::GREEN,
-                        "Core component entries found for a compatible product. Firmware extraction and execution are not implemented yet."
-                    );
-                } else {
-                    ui.colored_label(
-                        egui::Color32::YELLOW,
-                        "Boot inventory incomplete for this selection, or the IPSW does not match it."
-                    );
-                }
+                    ui.group(|ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new("TARGET DEVICE").size(10.0).strong()
+                            .color(egui::Color32::from_rgb(145, 145, 153)));
+                        ui.add_space(7.0);
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new("Select iPhone").size(17.0).strong());
+                                ui.label(egui::RichText::new("Hardware profile").size(11.0)
+                                    .color(egui::Color32::from_rgb(145, 145, 153)));
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                egui::ComboBox::from_id_salt("device_picker")
+                                    .width(210.0)
+                                    .selected_text(PROFILES[self.selected_device].name)
+                                    .show_ui(ui, |ui| {
+                                        for (index, profile) in PROFILES.iter().enumerate() {
+                                            ui.selectable_value(&mut self.selected_device, index, profile.name);
+                                        }
+                                    });
+                            });
+                        });
+                        ui.separator();
+                        let profile: &DeviceProfile = &PROFILES[self.selected_device];
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("PRODUCT").size(9.0).strong()
+                                .color(egui::Color32::from_rgb(135, 135, 143)));
+                            ui.label(egui::RichText::new(profile.identifier).strong());
+                            ui.add_space(12.0);
+                            ui.label(egui::RichText::new("CHIP").size(9.0).strong()
+                                .color(egui::Color32::from_rgb(135, 135, 143)));
+                            ui.label(&profile.soc);
+                            ui.add_space(12.0);
+                            ui.label(egui::RichText::new("ARCH").size(9.0).strong()
+                                .color(egui::Color32::from_rgb(135, 135, 143)));
+                            ui.label(&profile.architecture);
+                        });
+                        ui.add_space(4.0);
+                    });
 
-                egui::CollapsingHeader::new("Show manifest components")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                            for component in &info.components {
-                                ui.horizontal(|ui| {
-                                    ui.strong(&component.name);
-                                    ui.label(component.path.as_deref().unwrap_or("(path not provided)"));
-                                });
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.heading(egui::RichText::new("Firmware library").size(18.0).strong());
+                            ui.label(egui::RichText::new("Load an IPSW and inspect its build manifest.")
+                                .size(12.0).color(egui::Color32::from_rgb(150, 150, 158)));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("＋  Import IPSW").clicked() {
+                                self.import_ipsw();
                             }
                         });
                     });
-            }
+                    ui.add_space(10.0);
 
-            ui.add_space(18.0);
-            ui.separator();
-            ui.heading("Emulation");
-            ui.label("CPU execution, virtual hardware and the iOS boot process are not implemented yet.");
-            ui.label("The manifest inventory is the first step toward selecting and loading device-specific boot components.");
-            if !self.status.is_empty() {
-                ui.label(&self.status);
-            }
-            if let Some(error) = &self.error {
-                ui.colored_label(egui::Color32::LIGHT_RED, error);
-            }
-        });
+                    if let Some(info) = &self.firmware {
+                        ui.group(|ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("LOADED FIRMWARE").size(10.0).strong()
+                                    .color(egui::Color32::from_rgb(145, 145, 153)));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(egui::RichText::new("●  INSPECTED").size(9.0).strong()
+                                        .color(egui::Color32::from_rgb(165, 190, 170)));
+                                });
+                            });
+                            ui.add_space(6.0);
+                            ui.heading(egui::RichText::new(format!(
+                                "iOS {}",
+                                info.version.as_deref().unwrap_or("Unknown")
+                            )).size(20.0));
+                            ui.label(format!("Build {}", info.build.as_deref().unwrap_or("Unknown")));
+                            if let Some(path) = &self.firmware_path {
+                                ui.label(egui::RichText::new(path.display().to_string()).size(10.0)
+                                    .color(egui::Color32::from_rgb(140, 140, 148)));
+                            }
+                            ui.separator();
+                            let compatible = info.product_types.iter().any(|p| p == profile.identifier);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(format!("{} build identities", info.identity_count));
+                                ui.label("·");
+                                ui.label(format!("{} manifest components", info.components.len()));
+                                ui.label("·");
+                                ui.label(if compatible { "Target identifier matches" } else { "Target identifier not found" });
+                            });
+                            let required = ["iBSS", "iBEC", "KernelCache", "DeviceTree"];
+                            let present = required.iter().filter(|name| {
+                                info.components.iter().any(|component| component.name == **name)
+                            }).count();
+                            ui.add_space(5.0);
+                            ui.label(format!("Core boot entries  {present}/{}", required.len()));
+                            egui::CollapsingHeader::new("View manifest components")
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    egui::ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
+                                        for component in &info.components {
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new(&component.name).strong());
+                                                ui.label(component.path.as_deref().unwrap_or("Path unavailable"));
+                                            });
+                                        }
+                                    });
+                                });
+                        });
+                    } else {
+                        ui.group(|ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.add_space(10.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(egui::RichText::new("▤").size(28.0)
+                                    .color(egui::Color32::from_rgb(125, 125, 133)));
+                                ui.add_space(5.0);
+                                ui.label(egui::RichText::new("No firmware loaded").strong());
+                                ui.label(egui::RichText::new("Import an IPSW to view its version, build and boot components.")
+                                    .size(11.0).color(egui::Color32::from_rgb(145, 145, 153)));
+                                ui.add_space(8.0);
+                                if ui.button("Choose IPSW file").clicked() {
+                                    self.import_ipsw();
+                                }
+                            });
+                            ui.add_space(10.0);
+                        });
+                    }
+
+                    ui.add_space(18.0);
+                    ui.heading(egui::RichText::new("Boot environment").size(18.0).strong());
+                    ui.add_space(8.0);
+                    ui.group(|ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("●").color(egui::Color32::from_rgb(190, 160, 125)));
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new("Not available yet").strong());
+                                ui.label(egui::RichText::new("CPU execution, device emulation and the iOS boot chain are still under development.")
+                                    .size(11.0).color(egui::Color32::from_rgb(150, 150, 158)));
+                            });
+                        });
+                    });
+
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("STATUS").size(9.0).strong()
+                            .color(egui::Color32::from_rgb(130, 130, 138)));
+                        ui.label(egui::RichText::new(&self.status).size(11.0)
+                            .color(egui::Color32::from_rgb(175, 175, 182)));
+                    });
+                    if let Some(error) = &self.error {
+                        ui.colored_label(egui::Color32::LIGHT_RED, error);
+                    }
+                });
+            });
     }
 }
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([800.0, 700.0])
-            .with_min_inner_size([640.0, 520.0]),
+            .with_inner_size([1040.0, 760.0])
+            .with_min_inner_size([760.0, 600.0]),
         ..Default::default()
     };
 
