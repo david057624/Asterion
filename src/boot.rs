@@ -49,12 +49,14 @@ fn launch(script: &str) -> Result<()> {
 
 fn setup_and_clone() -> String {
     format!(r#"set -euo pipefail
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo; echo "Asterion setup/boot failed (exit $rc). Review the error above."; read -r -p "Press Enter to close this window..." _; fi' EXIT
 sudo apt-get update
 sudo apt-get install -y build-essential clang lld lz4 python3 git make qemu-system-arm qemu-system-gui qemu-efi-aarch64 7zip util-linux curl xz-utils
 # Ubuntu may expose 7-Zip as 7zz; HakiOS unpack.sh calls the legacy 7z name.
 if ! command -v 7z >/dev/null 2>&1 && command -v 7zz >/dev/null 2>&1; then
   sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
 fi
+command -v lld-link >/dev/null 2>&1 || { echo "lld-link is missing; install the LLVM lld package." >&2; exit 1; }
 if [ ! -d "{dir}/.git" ]; then
   git clone "{url}" "{dir}"
 fi
@@ -85,16 +87,16 @@ IPSW=$(wslpath -a "$IPSW_WIN")
 echo 'Asterion: extracting iPhone X iOS 16.5 (20F66) from the IPSW…'
 sysimage/unpack.sh "$IPSW"
 echo 'Asterion: building APFS system images from HakiOS prebuilt userland…'
-PREBUILT=1 REST=1 userland/build.sh
+PREBUILT=1 REST=1 SYSTEM=1 userland/build.sh
 echo 'Asterion: building the iPhone-identity-aware EFI loader…'
 make loader
 mkdir -p logs
 echo 'Asterion: launching Darwin 16.5 in QEMU. The screen may remain black for several minutes.'
 if [ -n "${{WAYLAND_DISPLAY:-}}" ] || [ -n "${{DISPLAY:-}}" ]; then
-  qemu/run-darwin.sh 1200 -display gtk 2>&1 | tee logs/qemu.log
+  QEMU_NET=1 qemu/run-darwin.sh 1200 -display gtk 2>&1 | tee logs/qemu.log
 else
   echo 'WSLg display not detected; starting VNC on localhost:5900 instead.'
-  qemu/run-darwin.sh 1200 -display vnc=127.0.0.1:0 2>&1 | tee logs/qemu.log
+  QEMU_NET=1 qemu/run-darwin.sh 1200 -display vnc=127.0.0.1:0 2>&1 | tee logs/qemu.log
 fi
 echo 'Asterion: QEMU session ended. Logs: logs/qemu.log. Press Enter to close.'
 read"#,
