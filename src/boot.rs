@@ -56,7 +56,7 @@ sudo apt-get install -y build-essential clang lld lz4 python3 git make qemu-syst
 if ! command -v 7z >/dev/null 2>&1 && command -v 7zz >/dev/null 2>&1; then
   sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
 fi
-command -v lld-link >/dev/null 2>&1 || { echo "lld-link is missing; install the LLVM lld package." >&2; exit 1; }
+command -v lld-link >/dev/null 2>&1 || {{ echo "lld-link is missing; install the LLVM lld package." >&2; exit 1; }}
 if [ ! -d "{dir}/.git" ]; then
   git clone "{url}" "{dir}"
 fi
