@@ -18,18 +18,10 @@ jobs:
         run: cargo test --all-targets
       - name: Build Windows release
         run: cargo build --release
-      - name: Install Inno Setup
-        shell: powershell
-        run: choco install innosetup --no-progress -y
-      - name: Build Windows installer
-        shell: powershell
-        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\Asterion.iss'
-      - name: Upload Windows executable and installer
+      - name: Upload Windows executable
         uses: actions/upload-artifact@v4
         with:
           name: asterion-windows-x64
-          path: |
-            target/release/asterion.exe
-            installer/Output/Asterion-Setup-x64.exe
+          path: target/release/asterion.exe
           if-no-files-found: error
           retention-days: 14
