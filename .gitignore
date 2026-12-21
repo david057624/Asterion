@@ -1,0 +1,4 @@
+/target
+*.ipsw
+*.dSYM
+.DS_Store
