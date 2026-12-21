@@ -97,13 +97,52 @@ impl eframe::App for AsterionApp {
                 } else {
                     ui.colored_label(egui::Color32::YELLOW, "No exact match for this device identifier was found.");
                 }
+
+                ui.add_space(10.0);
+                ui.heading("Boot component inventory");
+                ui.label(format!(
+                    "{} build identities · {} unique manifest components",
+                    info.identity_count,
+                    info.components.len()
+                ));
+
+                let required = ["iBSS", "iBEC", "KernelCache", "DeviceTree"];
+                let present = required.iter().filter(|name| {
+                    info.components.iter().any(|component| component.name == **name)
+                }).count();
+
+                ui.label(format!("Core boot components listed: {present}/{}", required.len()));
+                if present == required.len() && compatible {
+                    ui.colored_label(
+                        egui::Color32::GREEN,
+                        "Core component entries found for a compatible product. Firmware extraction and execution are not implemented yet."
+                    );
+                } else {
+                    ui.colored_label(
+                        egui::Color32::YELLOW,
+                        "Boot inventory incomplete for this selection, or the IPSW does not match it."
+                    );
+                }
+
+                egui::CollapsingHeader::new("Show manifest components")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                            for component in &info.components {
+                                ui.horizontal(|ui| {
+                                    ui.strong(&component.name);
+                                    ui.label(component.path.as_deref().unwrap_or("(path not provided)"));
+                                });
+                            }
+                        });
+                    });
             }
 
             ui.add_space(18.0);
             ui.separator();
             ui.heading("Emulation");
-            ui.label("Not implemented in this milestone.");
-            ui.label("This prototype inspects firmware metadata only; it does not boot or execute iOS.");
+            ui.label("CPU execution, virtual hardware and the iOS boot process are not implemented yet.");
+            ui.label("The manifest inventory is the first step toward selecting and loading device-specific boot components.");
             if !self.status.is_empty() {
                 ui.label(&self.status);
             }
@@ -117,7 +156,7 @@ impl eframe::App for AsterionApp {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([800.0, 640.0])
+            .with_inner_size([800.0, 700.0])
             .with_min_inner_size([640.0, 520.0]),
         ..Default::default()
     };
