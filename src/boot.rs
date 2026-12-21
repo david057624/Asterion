@@ -1,9 +1,10 @@
 use anyhow::{bail, Context, Result};
-use std::{path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
 
 const HAKIOS_URL: &str = "https://github.com/oosexgang/hakios-xnu-kernel.git";
 const HAKIOS_DIR: &str = "$HOME/asterion-hakios";
 const HAKIOS_REV: &str = "63fc2b4633bac3af8e57dadab9f5a8d4cb940438";
+const IOS_16_5_IPSW_SIZE: u64 = 6_165_698_198;
 
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
@@ -12,10 +13,12 @@ fn shell_quote(value: &str) -> String {
 fn check_wsl() -> Result<()> {
     #[cfg(windows)]
     {
-        let output = Command::new("wsl.exe").arg("--status").output()
+        let output = Command::new("wsl.exe")
+            .args(["--exec", "bash", "-lc", "command -v apt-get >/dev/null 2>&1 && uname -r | grep -qi 'microsoft-standard-WSL2'"])
+            .output()
             .context("Could not start WSL. Install WSL 2 with an Ubuntu distribution first.")?;
         if !output.status.success() {
-            bail!("WSL is not ready. Install or start WSL 2 with Ubuntu, then try again.");
+            bail!("Asterion needs an Ubuntu or Debian WSL 2 distribution as your default WSL distribution. WSL 1 and non-APT distributions are not supported.");
         }
         Ok(())
     }
@@ -45,30 +48,34 @@ fn launch(script: &str) -> Result<()> {
 }
 
 fn setup_and_clone() -> String {
-    format!(r#"set -e
+    format!(r#"set -euo pipefail
 sudo apt-get update
-sudo apt-get install -y build-essential clang lld lz4 python3 git make qemu-system-arm qemu-efi-aarch64 7zip
+sudo apt-get install -y build-essential clang lld lz4 python3 git make qemu-system-arm qemu-system-gui qemu-efi-aarch64 7zip util-linux curl xz-utils
 if [ ! -d "{dir}/.git" ]; then
   git clone "{url}" "{dir}"
 fi
 git -C "{dir}" fetch --depth 1 origin "{rev}"
 git -C "{dir}" checkout --detach FETCH_HEAD
 cd "{dir}"
+echo
+echo "Asterion: checking HakiOS build prerequisites…"
+make doctor
 "#, dir=HAKIOS_DIR, url=HAKIOS_URL, rev=HAKIOS_REV)
 }
 
-pub fn launch_open_kernel() -> Result<()> {
-    let script = format!(
-        "{}\necho '\\nAsterion: building HakiOS open-kernel QEMU test…'\nmake doctor\nmake qemu-open\necho '\\nHakiOS QEMU session ended. Press Enter to close.'\nread",
-        setup_and_clone()
-    );
-    launch(&script)
-}
-
 pub fn launch_ios16_5(ipsw_path: &Path) -> Result<()> {
+    let metadata = fs::metadata(ipsw_path)
+        .with_context(|| format!("Cannot read downloaded IPSW at {}", ipsw_path.display()))?;
+    if metadata.len() != IOS_16_5_IPSW_SIZE {
+        bail!(
+            "The selected file is {} bytes; HakiOS requires the exact iPhone X iOS 16.5 (20F66) IPSW size of {} bytes. Download the firmware again before booting.",
+            metadata.len(),
+            IOS_16_5_IPSW_SIZE
+        );
+    }
     let path = ipsw_path.to_str().context("Firmware path is not valid Unicode")?;
     let script = format!(
-        "{}\nIPSW_WIN={}\nIPSW=$(wslpath -a \"$IPSW_WIN\")\necho '\\nAsterion: unpacking your iOS 16.5 IPSW…'\nsysimage/unpack.sh \"$IPSW\"\nPREBUILT=1 REST=1 userland/build.sh\nmake loader\necho '\\nAsterion: starting iOS 16.5 in QEMU…'\nqemu/run-darwin.sh 1200 -display gtk\necho '\\nQEMU session ended. Press Enter to close.'\nread",
+        "{}\nIPSW_WIN={}\nIPSW=$(wslpath -a \"$IPSW_WIN\")\necho '\\nAsterion: extracting iPhone X iOS 16.5 (20F66) from the IPSW…'\nsysimage/unpack.sh \"$IPSW\"\necho '\\nAsterion: building APFS system images from HakiOS prebuilt userland…'\nPREBUILT=1 REST=1 userland/build.sh\necho '\\nAsterion: building the iPhone-identity-aware EFI loader…'\nmake loader\nmkdir -p logs\necho '\\nAsterion: launching Darwin 16.5 in QEMU. The screen may remain black for several minutes.'\nif [ -n \"\${WAYLAND_DISPLAY:-}\" ] || [ -n \"\${DISPLAY:-}\" ]; then\n  qemu/run-darwin.sh 1200 -display gtk 2>&1 | tee logs/qemu.log\nelse\n  echo 'WSLg display not detected; starting VNC on localhost:5900 instead.'\n  qemu/run-darwin.sh 1200 -display vnc=127.0.0.1:0 2>&1 | tee logs/qemu.log\nfi\necho '\\nAsterion: QEMU session ended. Logs: logs/qemu.log. Press Enter to close.'\nread",
         setup_and_clone(),
         shell_quote(path)
     );

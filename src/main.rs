@@ -3,7 +3,7 @@ mod devices;
 mod firmware;
 
 use devices::{DeviceProfile, PROFILES};
-use boot::{launch_ios16_5, launch_open_kernel};
+use boot::launch_ios16_5;
 use eframe::egui;
 use firmware::{inspect_ipsw, FirmwareInfo};
 use std::{fs, path::PathBuf, sync::mpsc::{self, Receiver, Sender}, thread};
@@ -392,24 +392,17 @@ impl eframe::App for AsterionApp {
                     ui.group(|ui| {
                         ui.set_min_width(ui.available_width());
                         ui.label(egui::RichText::new("HakiOS · QEMU ARM64").strong());
-                        ui.label(egui::RichText::new("Runs through WSL 2. The first launch installs Linux build dependencies and prepares the open-kernel test.")
+                        ui.label(egui::RichText::new("Builds HakiOS's iOS 16.5 system images and identity-aware loader, then launches its Darwin QEMU machine through WSL 2.")
                             .size(11.0).color(egui::Color32::from_rgb(150, 150, 158)));
                         ui.add_space(8.0);
-                        if ui.button("Build and boot open-kernel test").clicked() {
-                            match launch_open_kernel() {
-                                Ok(()) => { self.status = "HakiOS open-kernel build launched in WSL 2".into(); self.error = None; }
-                                Err(error) => { self.error = Some(format!("{error:#}")); }
-                            }
-                        }
                         let is_hakios_target = profile.identifier == "iPhone10,3"
                             && self.firmware_versions.get(self.selected_version)
                                 .map(|r| r.version == "16.5" && r.build == "20F66").unwrap_or(false);
                         let can_boot_ios = is_hakios_target && self.firmware_path.is_some();
-                        ui.add_space(6.0);
                         if ui.add_enabled(can_boot_ios, egui::Button::new("Prepare and boot iOS 16.5 in QEMU")).clicked() {
                             if let Some(path) = self.firmware_path.clone() {
                                 match launch_ios16_5(&path) {
-                                    Ok(()) => { self.status = "iOS 16.5 preparation and QEMU boot launched in WSL 2".into(); self.error = None; }
+                                    Ok(()) => { self.status = "HakiOS iOS build and QEMU boot launched in WSL 2; see its terminal".into(); self.error = None; }
                                     Err(error) => { self.error = Some(format!("{error:#}")); }
                                 }
                             }
@@ -418,7 +411,7 @@ impl eframe::App for AsterionApp {
                             ui.label(egui::RichText::new("Requires iPhone X (iPhone10,3), iOS 16.5 build 20F66, and its IPSW downloaded above.")
                                 .size(10.0).color(egui::Color32::from_rgb(145, 145, 153)));
                         }
-                        ui.label(egui::RichText::new("The open-kernel test does not boot iOS. The iOS path uses HakiOS's experimental Darwin 16.5 port; not all iPhone hardware or services are emulated.")
+                        ui.label(egui::RichText::new("Requires WSL 2, about 12 GB free disk space and at least 7 GB available memory. iOS opens in a separate QEMU window for now; in-app display integration is a later step.")
                             .size(10.0).color(egui::Color32::from_rgb(145, 145, 153)));
                     });
 

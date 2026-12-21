@@ -1,38 +1,40 @@
 # Asterion boot integration
 
-## Current backend
+## Backend
 
-Asterion delegates the experimental boot environment to [HakiOS](https://github.com/oosexgang/hakios-xnu-kernel), pinned to revision `63fc2b4633bac3af8e57dadab9f5a8d4cb940438`. It does not reimplement XNU, UEFI or QEMU.
+Asterion delegates the Darwin boot environment to [HakiOS](https://github.com/oosexgang/hakios-xnu-kernel), pinned to revision `63fc2b4633bac3af8e57dadab9f5a8d4cb940438`. The application does not reimplement XNU, the EFI loader or QEMU.
 
-The Windows desktop application launches HakiOS inside Ubuntu on WSL 2. The checkout lives under `$HOME/asterion-hakios` in the WSL filesystem; do not move it to `/mnt/c`, because the IPSW extraction creates colon-containing filenames.
+The Windows app launches the Linux build in the default Ubuntu/Debian WSL 2 distribution. The HakiOS checkout lives at `$HOME/asterion-hakios` inside the WSL filesystem. Do not place it under `/mnt/c`: the IPSW unpacker creates filenames containing colons, which NTFS does not support.
 
-## Boot paths
+## Supported experimental target
 
-### Open-kernel smoke test
+- Device profile: iPhone X (`iPhone10,3`)
+- Firmware: iOS 16.5, build `20F66`
+- IPSW expected size: `6,165,698,198` bytes
+- Runtime: HakiOS Darwin port under QEMU AArch64 `virt`
 
-The **Build and boot open-kernel test** action installs the Linux build tools, checks the HakiOS prerequisites, and runs `make qemu-open`. This boots HakiOS's open kernel and tiny test userspace. It is not iOS.
+The application rejects a file whose size does not match the IPSW expected by HakiOS before starting the build.
 
-### Experimental iOS 16.5 QEMU path
+## Actual boot sequence
 
-The **Prepare and boot iOS 16.5 in QEMU** action is enabled only for iPhone X product identifier `iPhone10,3`, iOS `16.5`, build `20F66`, after the IPSW is downloaded.
+1. Install Linux build dependencies with apt (`7zip` 23+, clang, lld, QEMU AArch64, AArch64 UEFI firmware, `lz4`, Python, compiler and utilities).
+2. Clone or update the pinned HakiOS checkout.
+3. Run `make doctor` to check host prerequisites, memory, disk space, QEMU display and UEFI firmware.
+4. Run `sysimage/unpack.sh <IPSW>` to extract the iOS 16.5 system components and device tree.
+5. Run `PREBUILT=1 REST=1 userland/build.sh` to create `userland/root.apfs` and `userland/system.apfs` without requiring the full theos cross-toolchain.
+6. Run `make loader` to build `xnuloader/loader.efi` with the iPhone identity extracted from the user's IPSW.
+7. Run `qemu/run-darwin.sh 1200` with GTK via WSLg, or VNC on `127.0.0.1:5900` when no WSLg display is present.
 
-It runs the documented HakiOS sequence:
-
-1. `sysimage/unpack.sh <user IPSW>`
-2. `PREBUILT=1 REST=1 userland/build.sh`
-3. `make loader`
-4. `qemu/run-darwin.sh 1200 -display gtk`
-
-The unpacker checks for the expected 20F66 IPSW size and can reject a different build. The QEMU guest is a virtual ARM64 machine; this is not an emulated A-series iPhone SoC. The HakiOS QEMU target has no physical iPhone cameras, Bluetooth or cellular hardware. The iOS userland is experimental.
+The terminal stays open and records the QEMU output in `logs/qemu.log`. The guest screen may remain black for several minutes while the kernel and launch services start. The QEMU display is currently a separate window; embedding the screen inside Asterion is a later milestone.
 
 ## Host requirements and limitations
 
-- Windows 10/11 with WSL 2 and an Ubuntu distribution.
-- Working internet connection; the first launch installs build dependencies with `sudo apt-get`.
-- Several GB of temporary disk space for extraction and APFS images.
-- QEMU and ARM64 UEFI firmware packages available in Ubuntu.
-- For the iOS path, the matching iPhone X iOS 16.5 (20F66) IPSW.
+- Windows 10/11 with WSL 2 and Ubuntu or Debian as the default distribution.
+- Around 12 GB free in the WSL filesystem for extraction and images.
+- At least 7 GB available memory inside WSL for the guest.
+- Working internet connection for packages and the HakiOS checkout.
+- Matching iPhone X iOS 16.5 (20F66) IPSW downloaded through Asterion.
 
-The WSL terminal stays open to show build output and QEMU logs. Close it to stop the current session. No firmware is bundled in Asterion or HakiOS; firmware is obtained separately from Apple.
+This is an experimental ARM64 virtual machine, not an emulated Apple A-series SoC. It does not provide complete iPhone hardware, cellular, Bluetooth, activation, Apple ID or App Store support. No Apple firmware is included in Asterion or HakiOS; the user supplies the IPSW.
 
-HakiOS source and licensing: its XNU-derived portions are APSL-2.0 and other portions MIT, with third-party notices. Asterion invokes the upstream project rather than copying its implementation into this repository.
+HakiOS source and licensing: consult its `THIRD_PARTY_LICENSES.md` and file headers. Asterion invokes the upstream project rather than copying its implementation into this repository.
