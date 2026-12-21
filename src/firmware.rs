@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use plist::Value;
-use std::{fs::File, path::Path};
+use std::{fs::File, io::{Cursor, Read}, path::Path};
 use zip::ZipArchive;
 
 #[derive(Debug, Clone, Default)]
@@ -20,7 +20,10 @@ pub fn inspect_ipsw(path: &Path) -> Result<FirmwareInfo> {
         .by_name("BuildManifest.plist")
         .context("BuildManifest.plist was not found in this IPSW")?;
 
-    let value = Value::from_reader(&mut manifest)
+    let mut manifest_bytes = Vec::new();
+    manifest.read_to_end(&mut manifest_bytes)
+        .context("Could not read BuildManifest.plist")?;
+    let value = Value::from_reader(Cursor::new(manifest_bytes))
         .context("Could not parse BuildManifest.plist")?;
     let root = value
         .as_dictionary()
