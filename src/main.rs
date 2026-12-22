@@ -76,7 +76,7 @@ impl Default for AsterionApp {
         let instances = load_instances().unwrap_or_default();
         let mut app = Self {
             page: Page::Overview,
-            selected_device: 0,
+            selected_device: 1,
             firmware_versions: Vec::new(),
             selected_version: 0,
             show_unsigned: true,
@@ -140,6 +140,32 @@ impl AsterionApp {
             })().map_err(|error| format!("{error:#}"));
             let _ = sender.send(WorkerMessage::Catalog(result));
         });
+    }
+
+    fn select_boot_profile(&mut self) {
+        let Some(index) = PROFILES.iter().position(|profile| profile.identifier == "iPhone10,3") else {
+            return;
+        };
+
+        let changed = self.selected_device != index;
+        self.selected_device = index;
+        self.firmware = None;
+        self.firmware_path = None;
+        self.prepared_release = None;
+
+        if changed {
+            self.firmware_versions.clear();
+            self.selected_version = 0;
+            self.refresh_catalog();
+        } else if !self.catalog_loading {
+            if let Some(release_index) = self.firmware_versions.iter()
+                .position(|release| release.version == "16.5" && release.build == "20F66")
+            {
+                self.selected_version = release_index;
+            } else if self.firmware_versions.is_empty() {
+                self.refresh_catalog();
+            }
+        }
     }
 
     fn download_selected(&mut self) {
@@ -273,7 +299,13 @@ impl AsterionApp {
                     match result {
                         Ok(releases) => {
                             self.firmware_versions = releases;
-                            self.selected_version = 0;
+                            self.selected_version = if PROFILES[self.selected_device].identifier == "iPhone10,3" {
+                                self.firmware_versions.iter()
+                                    .position(|release| release.version == "16.5" && release.build == "20F66")
+                                    .unwrap_or(0)
+                            } else {
+                                0
+                            };
                             self.status = format!("Loaded {} firmware versions", self.firmware_versions.len());
                         }
                         Err(error) => {
@@ -390,6 +422,10 @@ impl AsterionApp {
             if ui.button("＋  Create an instance").clicked() {
                 self.page = Page::NewInstance;
             }
+            if ui.button("▶  Create boot-ready instance").clicked() {
+                self.select_boot_profile();
+                self.page = Page::NewInstance;
+            }
         });
 
         ui.add_space(14.0);
@@ -454,6 +490,13 @@ impl AsterionApp {
                 self.selected_version = 0;
                 self.refresh_catalog();
             }
+
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Use boot-ready profile").clicked() {
+                    self.select_boot_profile();
+                }
+                ui.label(muted("iPhone X · iOS 16.5 · build 20F66"));
+            });
 
             if ui.button("↻  Refresh firmware list").clicked() && !self.catalog_loading {
                 self.firmware = None;
