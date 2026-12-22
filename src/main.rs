@@ -628,7 +628,22 @@ impl AsterionApp {
             ui.add_space(5.0);
             ui.label("The current HakiOS target is a modified Darwin/iOS 16.5 environment running on a generic ARM64 QEMU machine. It does not emulate an A-series iPhone SoC, Secure Enclave, full Apple boot chain or the physical USB/DFU environment.");
             ui.label("Because of that, physical-device jailbreaks such as palera1n or Dopamine cannot be installed into this virtual machine as though it were a real iPhone. TrollStore and Apple-ID signing workflows are not integrated into this guest either.");
+            ui.add_space(8.0);
+            ui.add_enabled(false, egui::Button::new("Install signing tool  ·  unavailable for this guest"));
+            ui.add_enabled(false, egui::Button::new("Install jailbreak  ·  unavailable for this guest"));
+            ui.label(muted("These controls will only become available after Asterion has a compatible virtual signing or jailbreak implementation."));
             ui.label("Asterion keeps the per-instance Tools folder ready for future tools, but does not download or run incompatible installers.");
+        });
+
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            ui.heading("Physical-device compatibility reference");
+            ui.label("For a real iPhone X on iOS 16.5, palera1n supports A11 devices on iOS 15 and later, and TrollStore's CoreTrust compatibility includes iOS 16.5. These are physical-device tools, not HakiOS guest installers.");
+            ui.add_space(6.0);
+            if ui.button("Open TrollStore project").clicked() {
+                open_url("https://github.com/opa334/TrollStore");
+            }
+            ui.label(muted("Always check the exact device and firmware guidance on the official project pages."));
         });
 
         ui.add_space(12.0);
