@@ -40,7 +40,7 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
             build-essential clang lld lz4 python3 git make \
             qemu-system-arm qemu-system-gui qemu-efi-aarch64 \
-            7zip util-linux curl xz-utils
+            python3-pil 7zip util-linux curl xz-utils
 
       - name: Build and boot iOS 16.5
         run: bash ci/boot-smoke.sh

@@ -80,33 +80,85 @@ QEMU_RAM_GB=7 QEMU_NET=1 qemu/run-darwin.sh 1200 -display none \
     > "$ARTIFACT_DIR/qemu.log" 2>&1 &
 QEMU_PID=$!
 
-deadline=$((SECONDS + 1050))
+echo "== Wait for SpringBoard and WindowServer to initialise =="
+boot_deadline=$((SECONDS + 600))
 springboard_seen=0
-while (( SECONDS < deadline )); do
-    if grep -Eqi '(SpringBoard|com\.apple\.SpringBoard).*(spawned|started|running|pid)|(spawned|started|running).*(SpringBoard|com\.apple\.SpringBoard)' "$ARTIFACT_DIR/qemu.log"; then
+windowserver_seen=0
+while (( SECONDS < boot_deadline )); do
+    if grep -Eqi 'Successfully spawned SpringBoard\[[0-9]+\]' "$ARTIFACT_DIR/qemu.log"; then
         springboard_seen=1
+    fi
+    if grep -Eqi 'StartWindowServer: main display info:.*1125x2436' "$ARTIFACT_DIR/qemu.log"; then
+        windowserver_seen=1
+    fi
+    if (( springboard_seen && windowserver_seen )); then
         break
     fi
     if ! kill -0 "$QEMU_PID" 2>/dev/null; then
         break
     fi
-    sleep 10
+    sleep 5
+done
+if (( ! springboard_seen || ! windowserver_seen )); then
+    echo "SpringBoard or the iPhone-sized WindowServer display did not initialise." >&2
+    tail -n 180 "$ARTIFACT_DIR/qemu.log" >&2 || true
+    exit 1
+fi
+
+echo "SpringBoard and the 1125x2436 WindowServer display are running."
+echo "Waiting up to 10 minutes for iOS to draw real screen content (the initial black screen is expected)..."
+screen_deadline=$((SECONDS + 600))
+screen_ready=0
+sample=0
+while (( SECONDS < screen_deadline )); do
+    if ! kill -0 "$QEMU_PID" 2>/dev/null; then
+        echo "QEMU exited before the guest screen became visible." >&2
+        break
+    fi
+
+    qemu/screendump.sh "$ARTIFACT_DIR/qemu-screen.png" \
+        > "$ARTIFACT_DIR/screendump.log" 2>&1 || {
+        echo "Guest screen capture failed; retrying..."
+        sleep 15
+        continue
+    }
+
+    sample=$((sample + 1))
+    # Downsample before counting bright pixels so this check stays inexpensive.
+    stats="$(python3 - "$ARTIFACT_DIR/qemu-screen.png" <<'PY'
+from PIL import Image
+import sys
+image = Image.open(sys.argv[1]).convert("L").resize((225, 487))
+pixels = list(image.getdata())
+visible = sum(pixel > 18 for pixel in pixels)
+average = sum(pixels) / len(pixels)
+print(visible, f"{average:.2f}")
+PY
+)"
+    read -r visible_pixels average_luma <<< "$stats"
+    echo "Screen sample $sample: $visible_pixels visible pixels, average luminance $average_luma"
+
+    # A blank RAMFB image is entirely black. A visible lock screen or home screen easily
+    # exceeds this low threshold after downsampling.
+    if [[ "$visible_pixels" -ge 200 ]]; then
+        screen_ready=1
+        cp "$ARTIFACT_DIR/qemu-screen.png" "$ARTIFACT_DIR/qemu-screen-visible.png"
+        break
+    fi
+
+    # Preserve one diagnostic image per minute while waiting.
+    if (( sample % 3 == 0 )); then
+        cp "$ARTIFACT_DIR/qemu-screen.png" "$ARTIFACT_DIR/qemu-screen-sample-$sample.png"
+    fi
+    sleep 20
 done
 
-if [[ "$springboard_seen" -ne 1 ]]; then
-    echo "The boot test did not observe SpringBoard starting. Last QEMU output:" >&2
-    tail -n 160 "$ARTIFACT_DIR/qemu.log" >&2 || true
+if [[ "$screen_ready" -ne 1 ]]; then
+    echo "SpringBoard and WindowServer started, but the framebuffer remained black for 10 minutes." >&2
+    echo "Last QEMU output:" >&2
+    tail -n 220 "$ARTIFACT_DIR/qemu.log" >&2 || true
     exit 1
 fi
-
-echo "SpringBoard startup observed; allowing the display to settle..."
-sleep 30
-qemu/screendump.sh "$ARTIFACT_DIR/qemu-screen.png"
-screen_size="$(stat -c %s "$ARTIFACT_DIR/qemu-screen.png")"
-if [[ "$screen_size" -lt 10000 ]]; then
-    echo "Guest screenshot is unexpectedly small ($screen_size bytes)." >&2
-    exit 1
-fi
-
+echo "Guest framebuffer contains visible iOS screen content."
 echo "ASTERION_IOS_16_5_QEMU_BOOT_SMOKE_SUCCESS"
 echo "Screenshot: $ARTIFACT_DIR/qemu-screen.png ($screen_size bytes)"
