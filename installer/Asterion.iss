@@ -33,6 +33,7 @@ Name: "installwsl"; Description: "Install WSL 2 and Ubuntu (required for experim
 Source: "..\target\release\asterion.exe"; DestDir: "{app}"; DestName: "asterion.exe"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\asterion-mark.svg"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "Configure-WSL.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]
 Name: "{group}\Asterion"; Filename: "{app}\asterion.exe"; WorkingDir: "{app}"
@@ -40,6 +41,7 @@ Name: "{autodesktop}\Asterion"; Filename: "{app}\asterion.exe"; WorkingDir: "{ap
 
 [Run]
 Filename: "{sys}\wsl.exe"; Parameters: "--install --distribution Ubuntu"; Description: "Install WSL 2 and Ubuntu"; Tasks: installwsl; Flags: postinstall waituntilterminated
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{tmp}\Configure-WSL.ps1"""; Description: "Configure WSL 2 resources for Asterion"; Tasks: installwsl; Flags: postinstall runhidden waituntilterminated
 Filename: "{app}\asterion.exe"; Description: "Launch Asterion"; Flags: postinstall nowait skipifsilent
 
 [UninstallDelete]
