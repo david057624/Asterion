@@ -41,6 +41,7 @@ enum WorkerMessage {
     Downloaded(Result<(PathBuf, FirmwareInfo, FirmwareRelease), String>),
     InstanceCreated(Result<Instance, String>),
     UpdateChecked(Result<Option<UpdateInfo>, String>),
+    UpdateInstallFailed(String),
 }
 
 struct AsterionApp {
@@ -288,6 +289,10 @@ impl AsterionApp {
                             self.update_available = None;
                         }
                     }
+                }
+                WorkerMessage::UpdateInstallFailed(error) => {
+                    self.update_message = format!("Update installation failed: {error}");
+                    self.status = "Updater could not install the update".into();
                 }
             }
         }
@@ -667,9 +672,12 @@ impl AsterionApp {
                 }
                 if ui.button("↓  Download and install update").clicked() {
                     let url = update.download_url;
-                    self.status = "Downloading the signed Asterion release installer…".into();
+                    let sender = self.sender.clone();
+                    self.status = "Downloading the Asterion release installer…".into();
                     thread::spawn(move || {
-                        let _ = updater::download_and_start_installer(&url);
+                        if let Err(error) = updater::download_and_start_installer(&url) {
+                            let _ = sender.send(WorkerMessage::UpdateInstallFailed(format!("{error:#}")));
+                        }
                     });
                 }
             } else {
