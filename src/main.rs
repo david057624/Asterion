@@ -488,9 +488,9 @@ impl AsterionApp {
         });
 
         if let (Some(info), Some(path), Some(release)) = (
-            self.firmware.as_ref(),
-            self.firmware_path.as_ref(),
-            self.prepared_release.as_ref(),
+            self.firmware.clone(),
+            self.firmware_path.clone(),
+            self.prepared_release.clone(),
         ) {
             ui.add_space(12.0);
             card(ui, |ui| {
@@ -793,7 +793,7 @@ fn section_title(ui: &mut egui::Ui, eyebrow_text: &str, title: &str) {
 fn card(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::group(ui.style())
         .fill(color(32, 33, 39))
-        .stroke(egui::Stroke::new(1.0, color(48, 50, 58)))
+        .stroke(egui::Stroke::new(1.0_f32, color(48, 50, 58)))
         .inner_margin(egui::Margin::same(14))
         .show(ui, content);
 }
@@ -824,7 +824,7 @@ fn asterion_mark(ui: &mut egui::Ui, size: f32) {
     let center = rect.center();
     let radius = size * 0.44;
     painter.circle_filled(center, size * 0.49, color(35, 37, 44));
-    painter.circle_stroke(center, radius, egui::Stroke::new(1.2, color(91, 96, 110)));
+    painter.circle_stroke(center, radius, egui::Stroke::new(1.2_f32, color(91, 96, 110)));
 
     let top = egui::pos2(center.x, center.y - size * 0.30);
     let left = egui::pos2(center.x - size * 0.24, center.y + size * 0.26);

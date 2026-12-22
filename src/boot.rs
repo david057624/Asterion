@@ -3,7 +3,6 @@ use anyhow::{bail, Context, Result};
 use std::{fs, path::Path, process::Command};
 use zip::ZipArchive;
 
-const HAKIOS_URL: &str = "https://github.com/oosexgang/hakios-xnu-kernel.git";
 const HAKIOS_REV: &str = "63fc2b4633bac3af8e57dadab9f5a8d4cb940438";
 const IOS_16_5_IPSW_SIZE: u64 = 6_165_698_198;
 const IOS_16_5_IPSW_SHA256: &str =
