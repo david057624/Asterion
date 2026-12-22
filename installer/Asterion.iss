@@ -55,6 +55,6 @@ var
   Installed: Cardinal;
 begin
   Result := RegQueryDWordValue(HKLM64,
-    'SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64',
+    'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64',
     'Installed', Installed) and (Installed = 1);
 end;
