@@ -161,7 +161,7 @@ for directory in sysimage/rootfs sysimage/cryptex sysimage/cryptex-app; do
   [ -d "$directory" ] || {{ echo "HakiOS unpack step did not create directory $directory" >&2; exit 1; }}
 done
 echo "Asterion: building Darwin APFS images from HakiOS prebuilt userland..."
-PREBUILT=1 REST=1 userland/build.sh 2>&1 | tee logs/userland.log
+PREBUILT=1 REST=1 RC_JOBS=rc.jobs.unlock userland/build.sh 2>&1 | tee logs/userland.log
 for image in userland/root.apfs userland/system.apfs; do
   [ -s "$image" ] || {{ echo "HakiOS did not create $image" >&2; exit 1; }}
 done

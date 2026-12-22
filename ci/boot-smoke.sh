@@ -66,7 +66,7 @@ done
 rm -f "$IPSW"
 
 echo "== Build the APFS root and system images =="
-PREBUILT=1 REST=1 userland/build.sh 2>&1 | tee "$ARTIFACT_DIR/userland.log"
+PREBUILT=1 REST=1 RC_JOBS=rc.jobs.unlock userland/build.sh 2>&1 | tee "$ARTIFACT_DIR/userland.log"
 test -s userland/root.apfs
 test -s userland/system.apfs
 
