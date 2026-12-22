@@ -31,6 +31,10 @@ git -C "$HAKIOS_DIR" checkout --detach FETCH_HEAD
 test "$(git -C "$HAKIOS_DIR" rev-parse HEAD)" = "$HAKIOS_REV"
 
 cd "$HAKIOS_DIR"
+# Ubuntu may provide 7zz; HakiOS sysimage/unpack.sh requires the legacy 7z command.
+if ! command -v 7z >/dev/null 2>&1 && command -v 7zz >/dev/null 2>&1; then
+    sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
+fi
 mkdir -p logs
 echo "== Verify build prerequisites =="
 make doctor 2>&1 | tee "$ARTIFACT_DIR/doctor.log"
