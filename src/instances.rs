@@ -2,8 +2,10 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
+    io::Write,
+    net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,6 +35,28 @@ impl Instance {
         self.product_type == "iPhone10,3"
             && self.ios_version == "16.5"
             && self.build == "20F66"
+    }
+
+    pub fn qemu_monitor_port(&self) -> u16 {
+        let slot = self.id.rsplit('-').next()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0) % 1000;
+        4444 + (slot as u16 * 10)
+    }
+
+    pub fn is_running(&self) -> bool {
+        let address = SocketAddr::from(([127, 0, 0, 1], self.qemu_monitor_port()));
+        TcpStream::connect_timeout(&address, Duration::from_millis(80)).is_ok()
+    }
+
+    pub fn stop_qemu(&self) -> Result<()> {
+        let address = SocketAddr::from(([127, 0, 0, 1], self.qemu_monitor_port()));
+        let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
+            .with_context(|| format!("Could not connect to this instance's QEMU monitor on port {}. It may already be stopped.", self.qemu_monitor_port()))?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        stream.write_all(b"quit\n")?;
+        stream.flush()?;
+        Ok(())
     }
 }
 

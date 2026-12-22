@@ -583,12 +583,13 @@ impl AsterionApp {
                 ui.label(muted(format!("Device: {} · {}", instance.device_name, instance.soc)));
                 ui.label(muted(format!("Firmware: iOS {} · {}", instance.ios_version, instance.build)));
                 ui.label(muted(format!("Folder: {}", instance.root_dir().display())));
+                let running = instance.supports_hakios() && instance.is_running();
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Open instance folder").clicked() {
                         open_path(&instance.root_dir());
                     }
                     if instance.supports_hakios() {
-                        if ui.button("▶  Boot iOS").clicked() {
+                        if ui.add_enabled(!running, egui::Button::new("▶  Boot iOS")).clicked() {
                             match launch_ios16_5(&instance.ipsw_path(), &instance.root_dir(), &instance.id) {
                                 Ok(()) => {
                                     if let Some(item) = self.instances.iter_mut().find(|item| item.id == instance.id) {
@@ -602,6 +603,26 @@ impl AsterionApp {
                                     self.error = Some(format!("Could not launch instance: {error:#}"));
                                 }
                             }
+                        }
+                        if running {
+                            status_pill(ui, "RUNNING", false);
+                            if ui.button("■  Stop QEMU").clicked() {
+                                match instance.stop_qemu() {
+                                    Ok(()) => {
+                                        self.status = format!("Stopped '{}'.", instance.name);
+                                        self.error = None;
+                                        if let Some(item) = self.instances.iter_mut().find(|item| item.id == instance.id) {
+                                            item.boot_status = "Stopped".into();
+                                            let _ = save_instance(item);
+                                        }
+                                    }
+                                    Err(error) => {
+                                        self.error = Some(format!("Could not stop QEMU: {error:#}"));
+                                    }
+                                }
+                            }
+                        } else {
+                            status_pill(ui, "STOPPED", true);
                         }
                     } else {
                         ui.add_enabled(false, egui::Button::new("Boot unavailable"));
