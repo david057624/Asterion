@@ -1,24 +1,66 @@
 mod boot;
 mod devices;
 mod firmware;
+mod instances;
+mod updater;
 
-use devices::{DeviceProfile, PROFILES};
 use boot::launch_ios16_5;
+use devices::PROFILES;
 use eframe::egui;
 use firmware::{inspect_ipsw, FirmwareInfo};
-use std::{fs, path::PathBuf, sync::mpsc::{self, Receiver, Sender}, thread};
+use instances::{create_instance, load_instances, save_instance, Instance};
+use std::{
+    fs,
+    path::PathBuf,
+    process::Command,
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::Duration,
+};
+use updater::UpdateInfo;
 
 #[derive(Clone, Debug)]
-struct FirmwareRelease { version: String, build: String, url: String, signed: bool }
-enum WorkerMessage { Catalog(Result<Vec<FirmwareRelease>, String>), Downloaded(Result<(PathBuf, FirmwareInfo), String>) }
+struct FirmwareRelease {
+    version: String,
+    build: String,
+    url: String,
+    signed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Overview,
+    Instances,
+    NewInstance,
+    Tools,
+    Updates,
+}
+
+enum WorkerMessage {
+    Catalog(Result<Vec<FirmwareRelease>, String>),
+    Downloaded(Result<(PathBuf, FirmwareInfo, FirmwareRelease), String>),
+    InstanceCreated(Result<Instance, String>),
+    UpdateChecked(Result<Option<UpdateInfo>, String>),
+}
+
 struct AsterionApp {
+    page: Page,
     selected_device: usize,
-    firmware_path: Option<PathBuf>,
-    firmware: Option<FirmwareInfo>,
     firmware_versions: Vec<FirmwareRelease>,
     selected_version: usize,
+    show_unsigned: bool,
     catalog_loading: bool,
     download_loading: bool,
+    creating_instance: bool,
+    firmware_path: Option<PathBuf>,
+    firmware: Option<FirmwareInfo>,
+    prepared_release: Option<FirmwareRelease>,
+    instance_name: String,
+    instances: Vec<Instance>,
+    selected_instance: Option<String>,
+    update_checking: bool,
+    update_available: Option<UpdateInfo>,
+    update_message: String,
     messages: Receiver<WorkerMessage>,
     sender: Sender<WorkerMessage>,
     status: String,
@@ -28,67 +70,155 @@ struct AsterionApp {
 impl Default for AsterionApp {
     fn default() -> Self {
         let (sender, messages) = mpsc::channel();
+        let instances = load_instances().unwrap_or_default();
         let mut app = Self {
-            selected_device: 0, firmware_path: None, firmware: None,
-            firmware_versions: Vec::new(), selected_version: 0,
-            catalog_loading: false, download_loading: false,
-            messages, sender, status: "Loading firmware catalogue…".into(), error: None,
+            page: Page::Overview,
+            selected_device: 0,
+            firmware_versions: Vec::new(),
+            selected_version: 0,
+            show_unsigned: true,
+            catalog_loading: false,
+            download_loading: false,
+            creating_instance: false,
+            firmware_path: None,
+            firmware: None,
+            prepared_release: None,
+            instance_name: String::new(),
+            instances,
+            selected_instance: None,
+            update_checking: false,
+            update_available: None,
+            update_message: "Checking for updates…".into(),
+            messages,
+            sender,
+            status: "Asterion ready".into(),
+            error: None,
         };
         app.refresh_catalog();
+        app.check_for_updates();
         app
     }
 }
+
 impl AsterionApp {
     fn refresh_catalog(&mut self) {
         let identifier = PROFILES[self.selected_device].identifier.to_owned();
         let sender = self.sender.clone();
         self.catalog_loading = true;
         self.error = None;
-        self.status = format!("Checking firmware versions for {identifier}…");
+        self.status = format!("Checking firmware catalogue for {identifier}…");
         thread::spawn(move || {
             let result = (|| -> anyhow::Result<Vec<FirmwareRelease>> {
                 let endpoint = format!("https://api.ipsw.me/v4/device/{identifier}?type=ipsw");
-                let payload: serde_json::Value = reqwest::blocking::get(endpoint)?.error_for_status()?.json()?;
+                let payload: serde_json::Value = reqwest::blocking::get(endpoint)?
+                    .error_for_status()?
+                    .json()?;
                 let entries = payload["firmwares"].as_array()
                     .ok_or_else(|| anyhow::anyhow!("Firmware catalogue returned no firmware list"))?;
                 let mut releases = Vec::new();
                 for entry in entries {
-                    let (Some(version), Some(build), Some(url)) =
-                        (entry["version"].as_str(), entry["buildid"].as_str(), entry["url"].as_str()) else { continue };
-                    releases.push(FirmwareRelease { version: version.into(), build: build.into(), url: url.into(), signed: entry["signed"].as_bool().unwrap_or(false) });
+                    let (Some(version), Some(build), Some(url)) = (
+                        entry["version"].as_str(),
+                        entry["buildid"].as_str(),
+                        entry["url"].as_str(),
+                    ) else {
+                        continue;
+                    };
+                    releases.push(FirmwareRelease {
+                        version: version.to_owned(),
+                        build: build.to_owned(),
+                        url: url.to_owned(),
+                        signed: entry["signed"].as_bool().unwrap_or(false),
+                    });
                 }
-                releases.sort_by(|a, b| {
-                    let parse = |v: &str| v.split('.').map(|p| p.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
-                    parse(&b.version).cmp(&parse(&a.version))
-                });
+                releases.sort_by(|a, b| version_parts(&b.version).cmp(&version_parts(&a.version)));
                 Ok(releases)
-            })().map_err(|e| format!("{e:#}"));
+            })().map_err(|error| format!("{error:#}"));
             let _ = sender.send(WorkerMessage::Catalog(result));
         });
     }
 
     fn download_selected(&mut self) {
-        let Some(release) = self.firmware_versions.get(self.selected_version).cloned() else { return };
+        let Some(release) = self.firmware_versions.get(self.selected_version).cloned() else {
+            return;
+        };
         let profile = PROFILES[self.selected_device];
         let sender = self.sender.clone();
         self.download_loading = true;
         self.error = None;
         self.status = format!("Downloading iOS {} ({})…", release.version, release.build);
         thread::spawn(move || {
-            let result = (|| -> anyhow::Result<(PathBuf, FirmwareInfo)> {
-                let root = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("HOME"))
-                    .map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Asterion").join("Firmware");
+            let result = (|| -> anyhow::Result<(PathBuf, FirmwareInfo, FirmwareRelease)> {
+                let root = instances::app_data_dir().join("Firmware");
                 fs::create_dir_all(&root)?;
-                let path = root.join(format!("{}_{}_{}_Restore.ipsw", profile.identifier, release.version, release.build));
-                if !path.exists() {
+                let path = root.join(format!(
+                    "{}_{}_{}_Restore.ipsw",
+                    profile.identifier, release.version, release.build
+                ));
+                if !path.is_file() {
+                    let temporary = path.with_extension("ipsw.download");
                     let mut response = reqwest::blocking::get(&release.url)?.error_for_status()?;
-                    let mut file = fs::File::create(&path)?;
+                    let mut file = fs::File::create(&temporary)?;
                     response.copy_to(&mut file)?;
+                    file.sync_all()?;
+                    fs::rename(&temporary, &path)?;
                 }
+
                 let info = inspect_ipsw(&path)?;
-                Ok((path, info))
-            })().map_err(|e| format!("{e:#}"));
+                anyhow::ensure!(
+                    info.version.as_deref() == Some(release.version.as_str())
+                        && info.build.as_deref() == Some(release.build.as_str()),
+                    "Downloaded IPSW does not match the selected version and build."
+                );
+                anyhow::ensure!(
+                    info.product_types.iter().any(|product| product == profile.identifier),
+                    "Downloaded IPSW does not contain the selected device identity."
+                );
+                Ok((path, info, release))
+            })().map_err(|error| format!("{error:#}"));
             let _ = sender.send(WorkerMessage::Downloaded(result));
+        });
+    }
+
+    fn create_current_instance(&mut self) {
+        let (Some(path), Some(release), Some(_info)) = (
+            self.firmware_path.clone(),
+            self.prepared_release.clone(),
+            self.firmware.as_ref(),
+        ) else {
+            return;
+        };
+
+        let profile = PROFILES[self.selected_device];
+        let name = self.instance_name.clone();
+        let sender = self.sender.clone();
+        self.creating_instance = true;
+        self.error = None;
+        self.status = "Creating the instance folder and saving its firmware…".into();
+
+        thread::spawn(move || {
+            let result = create_instance(
+                &name,
+                profile.name,
+                profile.identifier,
+                profile.soc,
+                &release.version,
+                &release.build,
+                release.signed,
+                &path,
+            ).map_err(|error| format!("{error:#}"));
+            let _ = sender.send(WorkerMessage::InstanceCreated(result));
+        });
+    }
+
+    fn check_for_updates(&mut self) {
+        self.update_checking = true;
+        self.update_message = "Checking GitHub for a published release…".into();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = updater::check_for_update(env!("CARGO_PKG_VERSION"))
+                .map_err(|error| format!("{error:#}"));
+            let _ = sender.send(WorkerMessage::UpdateChecked(result));
         });
     }
 
@@ -98,67 +228,444 @@ impl AsterionApp {
                 WorkerMessage::Catalog(result) => {
                     self.catalog_loading = false;
                     match result {
-                        Ok(releases) => { self.firmware_versions = releases; self.selected_version = 0; self.status = format!("Found {} firmware versions", self.firmware_versions.len()); }
-                        Err(error) => { self.error = Some(format!("Could not load firmware catalogue: {error}")); self.status = "Firmware catalogue unavailable".into(); }
+                        Ok(releases) => {
+                            self.firmware_versions = releases;
+                            self.selected_version = 0;
+                            self.status = format!("Loaded {} firmware versions", self.firmware_versions.len());
+                        }
+                        Err(error) => {
+                            self.error = Some(format!("Firmware catalogue failed: {error}"));
+                            self.status = "Firmware catalogue unavailable".into();
+                        }
                     }
                 }
                 WorkerMessage::Downloaded(result) => {
                     self.download_loading = false;
                     match result {
-                        Ok((path, info)) => { self.firmware_path = Some(path); self.firmware = Some(info); self.status = "Firmware downloaded and manifest inspected".into(); }
-                        Err(error) => { self.error = Some(format!("Firmware download/inspection failed: {error}")); self.status = "Firmware acquisition failed".into(); }
+                        Ok((path, info, release)) => {
+                            self.firmware_path = Some(path);
+                            self.firmware = Some(info);
+                            self.prepared_release = Some(release);
+                            self.status = "Firmware downloaded and manifest verified".into();
+                            self.error = None;
+                        }
+                        Err(error) => {
+                            self.error = Some(format!("Firmware download/inspection failed: {error}"));
+                            self.status = "Firmware preparation failed".into();
+                        }
+                    }
+                }
+                WorkerMessage::InstanceCreated(result) => {
+                    self.creating_instance = false;
+                    match result {
+                        Ok(instance) => {
+                            self.status = format!("Instance '{}' created", instance.name);
+                            self.selected_instance = Some(instance.id.clone());
+                            self.instances.insert(0, instance);
+                            self.page = Page::Instances;
+                            self.instance_name.clear();
+                            self.error = None;
+                        }
+                        Err(error) => {
+                            self.error = Some(format!("Could not create instance: {error}"));
+                            self.status = "Instance creation failed".into();
+                        }
+                    }
+                }
+                WorkerMessage::UpdateChecked(result) => {
+                    self.update_checking = false;
+                    match result {
+                        Ok(Some(update)) => {
+                            self.update_message = format!("Version {} is available", update.version);
+                            self.update_available = Some(update);
+                        }
+                        Ok(None) => {
+                            self.update_message = "No newer published installer is available.".into();
+                            self.update_available = None;
+                        }
+                        Err(error) => {
+                            self.update_message = format!("Update check failed: {error}");
+                            self.update_available = None;
+                        }
                     }
                 }
             }
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        ctx.request_repaint_after(Duration::from_millis(250));
     }
-}
-fn jailbreak_status(identifier: &str, version: &str) -> (&'static str, &'static str) {
-    let n = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
-    let (major, minor, patch) = (n.first().copied().unwrap_or(0), n.get(1).copied().unwrap_or(0), n.get(2).copied().unwrap_or(0));
-    let le = |a,b,c| (major,minor,patch) <= (a,b,c);
-    let available = match identifier {
-        "iPhone9,1" => major == 15 && le(15,8,8),
-        "iPhone10,3" => (major == 15 && le(15,8,8)) || (major == 16 && le(16,7,16)),
-        "iPhone12,1" => ((major >= 15 && major <= 18) && le(18,7,1)) || (major == 26 && le(26,0,1)),
-        "iPhone13,2" | "iPhone14,5" => major >= 15 && major <= 17 && le(17,3,1),
-        "iPhone14,7" => major >= 16 && major <= 17 && le(17,3,1),
-        "iPhone15,4" => major == 17 && le(17,3,1),
-        "iPhone17,3" => false,
-        _ => false,
-    };
-    if available {
-        let tool = if identifier == "iPhone9,1" || identifier == "iPhone10,3" { "palera1n" } else { "Dopamine 3" };
-        ("Jailbreak available", tool)
-    } else { ("No public jailbreak listed", "—") }
-}
 
-fn apply_theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = egui::Color32::from_rgb(24, 24, 26);
-    visuals.window_fill = egui::Color32::from_rgb(29, 29, 32);
-    visuals.extreme_bg_color = egui::Color32::from_rgb(17, 17, 19);
-    visuals.faint_bg_color = egui::Color32::from_rgb(37, 37, 40);
-    visuals.override_text_color = Some(egui::Color32::from_rgb(232, 232, 235));
-    visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(31, 31, 34);
-    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(48, 48, 52);
-    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(65, 65, 70);
-    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(83, 83, 89);
-    visuals.widgets.noninteractive.fg_stroke.color = egui::Color32::from_rgb(190, 190, 196);
-    visuals.widgets.inactive.fg_stroke.color = egui::Color32::from_rgb(220, 220, 224);
-    visuals.widgets.hovered.fg_stroke.color = egui::Color32::WHITE;
-    visuals.selection.bg_fill = egui::Color32::from_rgb(91, 91, 100);
-    visuals.selection.stroke.color = egui::Color32::WHITE;
-    visuals.window_stroke.color = egui::Color32::from_rgb(58, 58, 63);
-    ctx.set_visuals(visuals);
-}
+    fn render_overview(&mut self, ui: &mut egui::Ui) {
+        section_title(ui, "Workspace / Overview", "Your iOS workspace");
+        ui.label(muted("Manage firmware, saved virtual devices and experimental boot sessions."));
+        ui.add_space(18.0);
 
-fn section_title(ui: &mut egui::Ui, eyebrow: &str, title: &str) {
-    ui.label(egui::RichText::new(eyebrow.to_uppercase())
-        .size(10.0).strong().color(egui::Color32::from_rgb(145, 145, 153)));
-    ui.add_space(3.0);
-    ui.heading(egui::RichText::new(title).size(22.0).strong());
+        ui.columns(3, |columns| {
+            metric_card(&mut columns[0], "SAVED INSTANCES", &self.instances.len().to_string(), "Persistent device profiles");
+            metric_card(&mut columns[1], "BOOT TARGETS", "1", "HakiOS · iPhone X · iOS 16.5");
+            metric_card(&mut columns[2], "APP VERSION", env!("CARGO_PKG_VERSION"), "Windows x64 · experimental");
+        });
+
+        ui.add_space(18.0);
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                asterion_mark(ui, 42.0);
+                ui.vertical(|ui| {
+                    ui.heading(egui::RichText::new("Asterion").size(19.0).strong());
+                    ui.label(muted("Firmware research and experimental iOS virtualization."));
+                });
+            });
+            ui.separator();
+            ui.label("Create an instance by selecting an iPhone profile and downloading its IPSW. Asterion stores each instance separately, including its firmware, system images, logs and tool workspace.");
+            ui.add_space(8.0);
+            if ui.button("＋  Create an instance").clicked() {
+                self.page = Page::NewInstance;
+            }
+        });
+
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.heading(egui::RichText::new("Recent instances").size(17.0).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("View all").clicked() {
+                    self.page = Page::Instances;
+                }
+            });
+        });
+        if self.instances.is_empty() {
+            card(ui, |ui| {
+                ui.label(muted("No instances have been created yet."));
+                ui.label("Your first instance will appear here after its firmware has been downloaded and prepared.");
+            });
+        } else {
+            for instance in self.instances.iter().take(3) {
+                instance_summary(ui, instance);
+            }
+        }
+
+        ui.add_space(14.0);
+        card(ui, |ui| {
+            ui.label(egui::RichText::new("Current emulation support").strong());
+            ui.label("The integrated boot path currently targets iPhone X (iPhone10,3), iOS 16.5 build 20F66 through HakiOS and QEMU. Other IPSWs can be downloaded and stored, but are not automatically bootable.");
+        });
+    }
+
+    fn render_new_instance(&mut self, ui: &mut egui::Ui) {
+        section_title(ui, "Configuration / New instance", "Create a device instance");
+        ui.label(muted("Choose a virtual device and firmware. Unsigned IPSWs are downloadable too."));
+        ui.add_space(16.0);
+
+        card(ui, |ui| {
+            ui.label(eyebrow("DEVICE PROFILE"));
+            egui::ComboBox::from_id_salt("device_picker")
+                .width(ui.available_width().min(470.0))
+                .selected_text(format!(
+                    "{}  ·  {}  ·  {}",
+                    PROFILES[self.selected_device].name,
+                    PROFILES[self.selected_device].identifier,
+                    PROFILES[self.selected_device].soc
+                ))
+                .show_ui(ui, |ui| {
+                    for (index, profile) in PROFILES.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut self.selected_device,
+                            index,
+                            format!("{}  ·  {}  ·  {}", profile.name, profile.identifier, profile.soc),
+                        );
+                    }
+                });
+
+            if ui.button("↻  Refresh firmware list").clicked() && !self.catalog_loading {
+                self.firmware = None;
+                self.firmware_path = None;
+                self.prepared_release = None;
+                self.refresh_catalog();
+            }
+            ui.add_space(6.0);
+            ui.checkbox(&mut self.show_unsigned, "Include unsigned firmware versions");
+            ui.label(muted("Apple signing status affects physical-device restores. It does not, by itself, prevent downloading or running a compatible IPSW in an emulator."));
+        });
+
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading(egui::RichText::new("Firmware library").size(17.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.catalog_loading {
+                        ui.spinner();
+                    } else {
+                        ui.label(muted(format!("{} versions", self.visible_release_count())));
+                    }
+                });
+            });
+            if self.catalog_loading {
+                ui.label("Retrieving firmware versions from IPSW.me…");
+            } else if self.firmware_versions.is_empty() {
+                ui.label("No firmware versions are loaded. Check your connection and refresh.");
+            } else {
+                let options = self.firmware_versions.iter().enumerate()
+                    .filter(|(_, release)| self.show_unsigned || release.signed)
+                    .map(|(index, release)| (index, release))
+                    .collect::<Vec<_>>();
+                if options.is_empty() {
+                    ui.label("No signed versions are listed. Enable unsigned firmware to see all downloadable IPSWs.");
+                } else {
+                    let selected_label = self.firmware_versions.get(self.selected_version)
+                        .filter(|release| self.show_unsigned || release.signed)
+                        .map(|release| format!(
+                            "iOS {} · {} · build {}",
+                            release.version,
+                            if release.signed { "SIGNED" } else { "UNSIGNED" },
+                            release.build
+                        ))
+                        .unwrap_or_else(|| "Select an iOS version".into());
+                    egui::ComboBox::from_id_salt("firmware_picker")
+                        .width(ui.available_width().min(520.0))
+                        .selected_text(selected_label)
+                        .show_ui(ui, |ui| {
+                            for (index, release) in &options {
+                                ui.selectable_value(
+                                    &mut self.selected_version,
+                                    *index,
+                                    format!(
+                                        "iOS {}  ·  {}  ·  {}",
+                                        release.version,
+                                        if release.signed { "Signed" } else { "Unsigned" },
+                                        release.build
+                                    ),
+                                );
+                            }
+                        });
+
+                    if let Some(release) = self.firmware_versions.get(self.selected_version).cloned()
+                        .filter(|release| self.show_unsigned || release.signed)
+                    {
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            status_pill(ui, if release.signed { "APPLE SIGNED" } else { "UNSIGNED IPSW" }, !release.signed);
+                            ui.label(muted(format!("Build {}", release.build)));
+                        });
+                        ui.label(muted(if release.signed {
+                            "This firmware is currently listed as signed by Apple."
+                        } else {
+                            "This firmware is unsigned, but Asterion can still download and inspect it."
+                        }));
+
+                        let boot_supported = PROFILES[self.selected_device].identifier == "iPhone10,3"
+                            && release.version == "16.5"
+                            && release.build == "20F66";
+                        ui.label(if boot_supported {
+                            egui::RichText::new("Supported by the current HakiOS boot profile.")
+                                .color(egui::Color32::from_rgb(150, 195, 165))
+                        } else {
+                            egui::RichText::new("Not currently supported by Asterion's integrated boot profile.")
+                                .color(egui::Color32::from_rgb(194, 165, 133))
+                        });
+                        ui.add_space(8.0);
+                        if ui.add_enabled(!self.download_loading, egui::Button::new(
+                            if self.download_loading { "Downloading IPSW…" } else { "↓  Download and inspect firmware" }
+                        )).clicked() {
+                            self.download_selected();
+                        }
+                    }
+                }
+            }
+        });
+
+        if let (Some(info), Some(path), Some(release)) = (
+            self.firmware.as_ref(),
+            self.firmware_path.as_ref(),
+            self.prepared_release.as_ref(),
+        ) {
+            ui.add_space(12.0);
+            card(ui, |ui| {
+                ui.label(eyebrow("PREPARED FIRMWARE"));
+                ui.heading(format!("iOS {} · {}", release.version, release.build));
+                ui.label(muted(format!("{} manifest components · {} build identities", info.components.len(), info.identity_count)));
+                ui.label(muted(path.display().to_string()));
+                ui.separator();
+                ui.label("The IPSW archive and BuildManifest have been checked against the selected model.");
+                ui.add_space(7.0);
+                ui.label("INSTANCE NAME");
+                ui.text_edit_singleline(&mut self.instance_name);
+                if ui.add_enabled(
+                    !self.creating_instance,
+                    egui::Button::new(if self.creating_instance { "Creating instance…" } else { "Create instance" }),
+                ).clicked() {
+                    self.create_current_instance();
+                }
+                ui.label(muted("Asterion creates the instance folders only after you press Create instance."));
+            });
+        }
+    }
+
+    fn visible_release_count(&self) -> usize {
+        self.firmware_versions.iter()
+            .filter(|release| self.show_unsigned || release.signed)
+            .count()
+    }
+
+    fn render_instances(&mut self, ui: &mut egui::Ui) {
+        section_title(ui, "Workspace / Instances", "Saved instances");
+        ui.label(muted("Each instance has its own firmware, system files, logs and tools folder."));
+        ui.add_space(12.0);
+
+        ui.horizontal(|ui| {
+            if ui.button("＋  New instance").clicked() {
+                self.page = Page::NewInstance;
+            }
+            ui.label(muted(format!("{} saved", self.instances.len())));
+        });
+
+        if self.instances.is_empty() {
+            card(ui, |ui| {
+                ui.heading("Nothing here yet");
+                ui.label("Create an instance to save a device configuration and its IPSW.");
+            });
+            return;
+        }
+
+        let instances = self.instances.clone();
+        for instance in instances {
+            let is_selected = self.selected_instance.as_deref() == Some(instance.id.as_str());
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    asterion_mark(ui, 30.0);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(&instance.name).strong());
+                        ui.label(muted(format!(
+                            "{} · iOS {} ({})",
+                            instance.product_type, instance.ios_version, instance.build
+                        )));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.selectable_label(is_selected, "Details").clicked() {
+                            self.selected_instance = Some(instance.id.clone());
+                        }
+                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    status_pill(ui, if instance.signed { "SIGNED" } else { "UNSIGNED" }, !instance.signed);
+                    if instance.supports_hakios() {
+                        status_pill(ui, "BOOT PROFILE AVAILABLE", false);
+                    } else {
+                        status_pill(ui, "FIRMWARE NOT YET BOOTABLE", true);
+                    }
+                    ui.label(muted(&instance.boot_status));
+                });
+            });
+        }
+
+        if let Some(instance) = self.instances.iter()
+            .find(|instance| self.selected_instance.as_deref() == Some(instance.id.as_str()))
+            .cloned()
+        {
+            ui.add_space(8.0);
+            card(ui, |ui| {
+                ui.label(eyebrow("INSTANCE DETAILS"));
+                ui.heading(&instance.name);
+                ui.label(muted(format!("Instance ID: {}", instance.id)));
+                ui.label(muted(format!("Device: {} · {}", instance.device_name, instance.soc)));
+                ui.label(muted(format!("Firmware: iOS {} · {}", instance.ios_version, instance.build)));
+                ui.label(muted(format!("Folder: {}", instance.root_dir().display())));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Open instance folder").clicked() {
+                        open_path(&instance.root_dir());
+                    }
+                    if instance.supports_hakios() {
+                        if ui.button("▶  Boot iOS").clicked() {
+                            match launch_ios16_5(&instance.ipsw_path(), &instance.root_dir(), &instance.id) {
+                                Ok(()) => {
+                                    if let Some(item) = self.instances.iter_mut().find(|item| item.id == instance.id) {
+                                        item.boot_status = "Boot process launched in WSL 2".into();
+                                        let _ = save_instance(item);
+                                    }
+                                    self.status = "HakiOS preparation and QEMU launch started".into();
+                                    self.error = None;
+                                }
+                                Err(error) => {
+                                    self.error = Some(format!("Could not launch instance: {error:#}"));
+                                }
+                            }
+                        }
+                    } else {
+                        ui.add_enabled(false, egui::Button::new("Boot unavailable"));
+                    }
+                });
+                if instance.supports_hakios() {
+                    ui.label(muted("First boot builds HakiOS system images and the per-instance loader before opening QEMU."));
+                } else {
+                    ui.label(muted("This firmware is saved and inspected, but no compatible boot implementation is available yet. Apple signing status is not the reason."));
+                }
+                ui.label(muted("Files: Firmware/firmware.ipsw · System/ · Logs/ · Tools/ · instance.json"));
+            });
+        }
+    }
+
+    fn render_tools(&mut self, ui: &mut egui::Ui) {
+        section_title(ui, "Environment / Tools", "Signing and jailbreak tools");
+        ui.label(muted("Tool compatibility is separate from whether a firmware IPSW can be downloaded."));
+        ui.add_space(12.0);
+
+        card(ui, |ui| {
+            ui.heading("Virtual instance compatibility");
+            status_pill(ui, "NOT AVAILABLE FOR HAKIOS GUEST", true);
+            ui.add_space(5.0);
+            ui.label("The current HakiOS target is a modified Darwin/iOS 16.5 environment running on a generic ARM64 QEMU machine. It does not emulate an A-series iPhone SoC, Secure Enclave, full Apple boot chain or the physical USB/DFU environment.");
+            ui.label("Because of that, physical-device jailbreaks such as palera1n or Dopamine cannot be installed into this virtual machine as though it were a real iPhone. TrollStore and Apple-ID signing workflows are not integrated into this guest either.");
+            ui.label("Asterion keeps the per-instance Tools folder ready for future tools, but does not download or run incompatible installers.");
+        });
+
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            ui.heading("Official tools for real devices");
+            ui.label("These are external references for separately connected physical Apple devices. They do not modify an Asterion virtual instance.");
+            ui.add_space(7.0);
+            if ui.button("Open palera1n documentation").clicked() {
+                open_url("https://docs.palera.in/installing-palera1n/");
+            }
+            if ui.button("Open Dopamine project").clicked() {
+                open_url("https://github.com/opa334/Dopamine");
+            }
+            ui.label(muted("Check the exact device identifier and iOS build on the official project before using any physical-device tool."));
+        });
+    }
+
+    fn render_updates(&mut self, ui: &mut egui::Ui) {
+        section_title(ui, "Asterion / Updates", "Application updates");
+        ui.label(muted(format!("Installed version: {}", env!("CARGO_PKG_VERSION"))));
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            ui.heading("Keep Asterion up to date");
+            ui.label("Asterion checks the project's GitHub Releases for a newer Windows installer. Updating replaces application files while leaving your saved instances and firmware in %LOCALAPPDATA%\\Asterion.");
+            ui.add_space(7.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.update_checking, egui::Button::new("↻  Check for updates")).clicked() {
+                    self.check_for_updates();
+                }
+                if self.update_checking {
+                    ui.spinner();
+                }
+            });
+            ui.label(&self.update_message);
+
+            if let Some(update) = self.update_available.clone() {
+                ui.separator();
+                ui.label(egui::RichText::new(format!("Version {} is ready", update.version)).strong());
+                if !update.changelog.trim().is_empty() {
+                    ui.label(muted(update.changelog));
+                }
+                if ui.button("↓  Download and install update").clicked() {
+                    let url = update.download_url;
+                    self.status = "Downloading the signed Asterion release installer…".into();
+                    thread::spawn(move || {
+                        let _ = updater::download_and_start_installer(&url);
+                    });
+                }
+            } else {
+                ui.label(muted("The updater becomes actionable once a Windows installer is attached to a published GitHub Release."));
+            }
+        });
+    }
 }
 
 impl eframe::App for AsterionApp {
@@ -167,274 +674,234 @@ impl eframe::App for AsterionApp {
         apply_theme(ctx);
 
         egui::TopBottomPanel::top("topbar")
-            .exact_height(58.0)
-            .frame(egui::Frame::default().fill(egui::Color32::from_rgb(20, 20, 22)))
+            .exact_height(64.0)
+            .frame(egui::Frame::default().fill(color(19, 20, 24)))
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
+                ui.horizontal(|ui| {
                     ui.add_space(14.0);
-                    ui.label(egui::RichText::new("◈").size(23.0).strong()
-                        .color(egui::Color32::from_rgb(205, 205, 211)));
-                    ui.add_space(8.0);
+                    asterion_mark(ui, 39.0);
+                    ui.add_space(9.0);
                     ui.vertical(|ui| {
                         ui.label(egui::RichText::new("ASTERION").size(15.0).strong().extra_letter_spacing(2.0));
-                        ui.label(egui::RichText::new("iOS RESEARCH WORKSPACE").size(9.0)
-                            .color(egui::Color32::from_rgb(135, 135, 143)));
+                        ui.label(egui::RichText::new("iOS RESEARCH WORKSPACE").size(9.0).color(color(132, 136, 148)));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(16.0);
-                        ui.label(egui::RichText::new("DEVELOPMENT BUILD").size(10.0).strong()
-                            .color(egui::Color32::from_rgb(170, 170, 178)));
+                        ui.label(egui::RichText::new(format!("v{}  ·  EXPERIMENTAL", env!("CARGO_PKG_VERSION")))
+                            .size(10.0).strong().color(color(154, 159, 171)));
                     });
                 });
             });
 
         egui::SidePanel::left("sidebar")
-            .exact_width(204.0)
+            .exact_width(214.0)
             .resizable(false)
-            .frame(egui::Frame::default()
-                .fill(egui::Color32::from_rgb(21, 21, 23))
-                .inner_margin(egui::Margin::same(14)))
+            .frame(egui::Frame::default().fill(color(21, 22, 26)).inner_margin(egui::Margin::same(14)))
             .show(ctx, |ui| {
                 ui.add_space(12.0);
-                ui.label(egui::RichText::new("WORKSPACE").size(10.0).strong()
-                    .color(egui::Color32::from_rgb(125, 125, 133)));
-                ui.add_space(9.0);
-                ui.add(egui::Button::new(egui::RichText::new("▦   Overview").strong())
-                    .fill(egui::Color32::from_rgb(53, 53, 58))
-                    .min_size(egui::vec2(ui.available_width(), 36.0)));
-                ui.add_space(20.0);
-                ui.label(egui::RichText::new("CONFIGURATION").size(10.0).strong()
-                    .color(egui::Color32::from_rgb(125, 125, 133)));
-                ui.add_space(9.0);
-                ui.label("▣   Device profiles");
-                ui.add_space(10.0);
-                ui.label("▤   Firmware library");
-                ui.add_space(20.0);
-                ui.label(egui::RichText::new("EMULATION").size(10.0).strong()
-                    .color(egui::Color32::from_rgb(125, 125, 133)));
-                ui.add_space(9.0);
-                ui.add_enabled(false, egui::Label::new("▷   Boot environment"));
-                ui.add_enabled(false, egui::Label::new("▧   Virtual hardware"));
+                ui.label(eyebrow("WORKSPACE"));
+                nav_item(ui, &mut self.page, Page::Overview, "▦", "Overview");
+                nav_item(ui, &mut self.page, Page::Instances, "▣", "Instances");
+                ui.add_space(18.0);
+                ui.label(eyebrow("CONFIGURATION"));
+                nav_item(ui, &mut self.page, Page::NewInstance, "＋", "New instance");
+                ui.add_space(18.0);
+                ui.label(eyebrow("ENVIRONMENT"));
+                nav_item(ui, &mut self.page, Page::Tools, "⌘", "Signing & jailbreak");
+                nav_item(ui, &mut self.page, Page::Updates, "↻", "Updates");
+
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.separator();
-                    ui.label(egui::RichText::new("ASTERION  ·  v0.1.0-dev").size(10.0)
-                        .color(egui::Color32::from_rgb(130, 130, 138)));
-                    ui.label(egui::RichText::new("Experimental project").size(10.0)
-                        .color(egui::Color32::from_rgb(105, 105, 113)));
+                    ui.label(egui::RichText::new("ASTERION  ·  OPEN SOURCE").size(9.0).color(color(118, 122, 134)));
+                    ui.label(egui::RichText::new("Experimental virtualization").size(9.0).color(color(91, 95, 107)));
+                });
+            });
+
+        egui::TopBottomPanel::bottom("statusbar")
+            .exact_height(30.0)
+            .frame(egui::Frame::default().fill(color(20, 21, 25)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new("●").size(8.0).color(color(135, 175, 151)));
+                    ui.label(egui::RichText::new(&self.status).size(10.0).color(color(166, 170, 181)));
+                    if let Some(error) = &self.error {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(error).size(10.0).color(egui::Color32::LIGHT_RED));
+                        });
+                    }
                 });
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::default()
-                .fill(egui::Color32::from_rgb(26, 26, 29))
-                .inner_margin(egui::Margin::same(24)))
+            .frame(egui::Frame::default().fill(color(27, 28, 33)).inner_margin(egui::Margin::same(25)))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    section_title(ui, "Workspace / Overview", "Device workspace");
-                    ui.label(egui::RichText::new("Select a phone and iOS version, then prepare its firmware.")
-                        .size(13.0).color(egui::Color32::from_rgb(157, 157, 165)));
-                    ui.add_space(20.0);
-
-                    ui.group(|ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new("TARGET DEVICE").size(10.0).strong()
-                            .color(egui::Color32::from_rgb(145, 145, 153)));
-                        ui.add_space(7.0);
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(egui::RichText::new("Select iPhone").size(17.0).strong());
-                                ui.label(egui::RichText::new("Hardware profile").size(11.0)
-                                    .color(egui::Color32::from_rgb(145, 145, 153)));
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let response = egui::ComboBox::from_id_salt("device_picker")
-                                    .width(210.0)
-                                    .selected_text(format!("{}  ·  {}", PROFILES[self.selected_device].name, PROFILES[self.selected_device].soc))
-                                    .show_ui(ui, |ui| {
-                                        for (index, profile) in PROFILES.iter().enumerate() {
-                                            ui.selectable_value(&mut self.selected_device, index, format!("{}  ·  {}", profile.name, profile.soc));
-                                        }
-                                    });
-                                if response.response.changed() {
-                                    self.firmware = None; self.firmware_path = None;
-                                    self.firmware_versions.clear(); self.selected_version = 0;
-                                    self.refresh_catalog();
-                                }
-                            });
-                        });
-                        ui.separator();
-                        let profile: &DeviceProfile = &PROFILES[self.selected_device];
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new("PRODUCT").size(9.0).strong()
-                                .color(egui::Color32::from_rgb(135, 135, 143)));
-                            ui.label(egui::RichText::new(profile.identifier).strong());
-                            ui.add_space(12.0);
-                            ui.label(egui::RichText::new("CHIP").size(9.0).strong()
-                                .color(egui::Color32::from_rgb(135, 135, 143)));
-                            ui.label(profile.soc);
-                            ui.add_space(12.0);
-                            ui.label(egui::RichText::new("ARCH").size(9.0).strong()
-                                .color(egui::Color32::from_rgb(135, 135, 143)));
-                            ui.label(profile.architecture);
-                        });
-                        ui.add_space(4.0);
-                    });
-
-                    let profile: &DeviceProfile = &PROFILES[self.selected_device];
-                    ui.add_space(16.0);
-                    ui.add_space(16.0);
-                    ui.group(|ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.heading(egui::RichText::new("iOS version").size(18.0).strong());
-                                ui.label(egui::RichText::new("Choose a version for this phone. Asterion retrieves its IPSW automatically.")
-                                    .size(11.0).color(egui::Color32::from_rgb(150, 150, 158)));
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add_enabled(!self.catalog_loading, egui::Button::new("↻ Refresh")).clicked() { self.refresh_catalog(); }
-                            });
-                        });
-                        ui.add_space(10.0);
-                        if self.catalog_loading {
-                            ui.horizontal(|ui| { ui.spinner(); ui.label("Loading available iOS versions…"); });
-                        } else if self.firmware_versions.is_empty() {
-                            ui.label("No versions loaded. Check your connection and refresh.");
-                        } else {
-                            let selected = self.firmware_versions.get(self.selected_version);
-                            egui::ComboBox::from_id_salt("ios_version_picker")
-                                .width(ui.available_width().min(360.0))
-                                .selected_text(selected.map(|r| format!("iOS {} · {}", r.version, if r.signed { "Signed" } else { "Unsigned" })).unwrap_or_else(|| "Select iOS version".into()))
-                                .show_ui(ui, |ui| {
-                                    for (index, release) in self.firmware_versions.iter().enumerate() {
-                                        let (status, _) = jailbreak_status(profile.identifier, &release.version);
-                                        let label = format!("iOS {} · {} · {}", release.version, if release.signed { "Signed" } else { "Unsigned" }, if status == "Jailbreak available" { "Jailbreakable" } else { "No public jailbreak" });
-                                        ui.selectable_value(&mut self.selected_version, index, label);
-                                    }
-                                });
-                            if let Some(release) = self.firmware_versions.get(self.selected_version) {
-                                let (status, tool) = jailbreak_status(profile.identifier, &release.version);
-                                ui.add_space(7.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(egui::RichText::new(status).strong().color(if status == "Jailbreak available" { egui::Color32::from_rgb(155,195,165) } else { egui::Color32::from_rgb(190,165,135) }));
-                                    if status == "Jailbreak available" { ui.label(format!("· {tool}")); }
-                                    ui.label(format!("· {}", if release.signed { "Currently signed" } else { "Unsigned" }));
-                                });
-                                ui.add_space(7.0);
-                                if ui.add_enabled(!self.download_loading, egui::Button::new(if self.download_loading { "Downloading firmware…" } else { "↓ Download and prepare firmware" })).clicked() {
-                                    self.download_selected();
-                                }
-                                ui.label(egui::RichText::new("Firmware is saved in Asterion app data. Downloading and inspecting it does not yet boot iOS.")
-                                    .size(10.0).color(egui::Color32::from_rgb(135,135,143)));
-                            }
-                        }
-                        if let Some(info) = &self.firmware {
-                            ui.separator();
-                            ui.label(egui::RichText::new(format!("Prepared iOS {} · build {}", info.version.as_deref().unwrap_or("Unknown"), info.build.as_deref().unwrap_or("Unknown"))).strong());
-                            if let Some(path) = &self.firmware_path { ui.label(egui::RichText::new(path.display().to_string()).size(10.0)); }
-                            let compatible = info.product_types.iter().any(|p| p == profile.identifier);
-                            ui.label(if compatible { "Target device identifier matches" } else { "Warning: target identifier not found in manifest" });
-                            ui.label(format!("{} build identities · {} manifest components", info.identity_count, info.components.len()));
-                            egui::CollapsingHeader::new("View manifest components").show(ui, |ui| {
-                                for component in &info.components {
-                                    ui.horizontal(|ui| { ui.label(egui::RichText::new(&component.name).strong()); ui.label(component.path.as_deref().unwrap_or("Path unavailable")); });
-                                }
-                            });
-                        }
-                    });
-
-                    ui.add_space(18.0);
-                    ui.heading(egui::RichText::new("Jailbreak compatibility").size(18.0).strong());
-                    if let Some(release) = self.firmware_versions.get(self.selected_version) {
-                        let (status, tool) = jailbreak_status(profile.identifier, &release.version);
-                        ui.label(format!("iOS {} · {} · {}", release.version, status, tool));
-                    } else { ui.label("Select an iOS version to check its jailbreak status."); }
-
-                    ui.label(egui::RichText::new("Known public jailbreak support by device and firmware. A research demo or kernel exploit is not a released jailbreak.")
-                        .size(11.0).color(egui::Color32::from_rgb(150, 150, 158)));
-                    ui.add_space(8.0);
-                    ui.group(|ui| {
-                        ui.set_min_width(ui.available_width());
-                        let (supported, tool, unavailable) = match profile.identifier {
-                            "iPhone9,1" => ("iOS 15.0–15.8.8", "palera1n (checkm8)", "Other iOS versions: not supported on this model."),
-                            "iPhone10,3" => ("iOS 15.0–16.7.16", "palera1n (checkm8)", "iOS 17 and newer: no public jailbreak."),
-                            "iPhone13,2" => ("iOS 15.0–17.3.1", "Dopamine 3", "iOS 17.4 and newer: no public jailbreak."),
-                            "iPhone14,7" => ("iOS 16.0–17.3.1", "Dopamine 3", "iOS 17.4 and newer: no public jailbreak."),
-                            "iPhone17,3" => ("None currently known", "No public jailbreak", "No publicly released jailbreak for this device."),
-                            _ => ("Unconfirmed", "Unknown", "Check the exact device and build before assuming support."),
-                        };
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new("DEVICE").size(9.0).strong()
-                                .color(egui::Color32::from_rgb(135, 135, 143)));
-                            ui.label(egui::RichText::new(profile.name).strong());
-                            ui.add_space(10.0);
-                            ui.label(egui::RichText::new("CHIP").size(9.0).strong()
-                                .color(egui::Color32::from_rgb(135, 135, 143)));
-                            ui.label(profile.soc);
-                        });
-                        ui.separator();
-                        ui.label(egui::RichText::new("PUBLICALLY JAILBREAKABLE").size(9.0).strong()
-                            .color(egui::Color32::from_rgb(135, 135, 143)));
-                        ui.label(egui::RichText::new(supported).size(14.0).strong());
-                        ui.label(format!("Tool: {tool}"));
-                        ui.add_space(3.0);
-                        ui.label(egui::RichText::new(unavailable).size(11.0)
-                            .color(egui::Color32::from_rgb(165, 165, 172)));
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new("Compatibility is firmware-specific; this is a reference guide, not a jailbreak installer.")
-                            .size(10.0).color(egui::Color32::from_rgb(130, 130, 138)));
-                    });
-
-                    ui.add_space(18.0);
-                    ui.heading(egui::RichText::new("Boot environment").size(18.0).strong());
-                    ui.add_space(8.0);
-                    ui.group(|ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(egui::RichText::new("HakiOS · QEMU ARM64").strong());
-                        ui.label(egui::RichText::new("Builds HakiOS's iOS 16.5 system images and identity-aware loader, then launches its Darwin QEMU machine through WSL 2.")
-                            .size(11.0).color(egui::Color32::from_rgb(150, 150, 158)));
-                        ui.add_space(8.0);
-                        let is_hakios_target = profile.identifier == "iPhone10,3"
-                            && self.firmware_versions.get(self.selected_version)
-                                .map(|r| r.version == "16.5" && r.build == "20F66").unwrap_or(false);
-                        let can_boot_ios = is_hakios_target && self.firmware_path.is_some();
-                        if ui.add_enabled(can_boot_ios, egui::Button::new("Prepare and boot iOS 16.5 in QEMU")).clicked() {
-                            if let Some(path) = self.firmware_path.clone() {
-                                match launch_ios16_5(&path) {
-                                    Ok(()) => { self.status = "HakiOS iOS build and QEMU boot launched in WSL 2; see its terminal".into(); self.error = None; }
-                                    Err(error) => { self.error = Some(format!("{error:#}")); }
-                                }
-                            }
-                        }
-                        if !can_boot_ios {
-                            ui.label(egui::RichText::new("Requires iPhone X (iPhone10,3), iOS 16.5 build 20F66, and its IPSW downloaded above.")
-                                .size(10.0).color(egui::Color32::from_rgb(145, 145, 153)));
-                        }
-                        ui.label(egui::RichText::new("Requires WSL 2, about 12 GB free disk space and at least 7 GB available memory. iOS opens in a separate QEMU window for now; in-app display integration is a later step.")
-                            .size(10.0).color(egui::Color32::from_rgb(145, 145, 153)));
-                    });
-
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("STATUS").size(9.0).strong()
-                            .color(egui::Color32::from_rgb(130, 130, 138)));
-                        ui.label(egui::RichText::new(&self.status).size(11.0)
-                            .color(egui::Color32::from_rgb(175, 175, 182)));
-                    });
-                    if let Some(error) = &self.error {
-                        ui.colored_label(egui::Color32::LIGHT_RED, error);
+                    match self.page {
+                        Page::Overview => self.render_overview(ui),
+                        Page::Instances => self.render_instances(ui),
+                        Page::NewInstance => self.render_new_instance(ui),
+                        Page::Tools => self.render_tools(ui),
+                        Page::Updates => self.render_updates(ui),
                     }
                 });
             });
     }
 }
 
+fn version_parts(version: &str) -> Vec<u32> {
+    version.split('.').map(|part| part.parse().unwrap_or(0)).collect()
+}
+
+fn color(r: u8, g: u8, b: u8) -> egui::Color32 {
+    egui::Color32::from_rgb(r, g, b)
+}
+
+fn muted(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text.into()).size(11.0).color(color(147, 152, 164))
+}
+
+fn eyebrow(text: &str) -> egui::RichText {
+    egui::RichText::new(text.to_uppercase()).size(9.0).strong().color(color(129, 134, 147))
+}
+
+fn section_title(ui: &mut egui::Ui, eyebrow_text: &str, title: &str) {
+    ui.label(eyebrow(eyebrow_text));
+    ui.add_space(3.0);
+    ui.heading(egui::RichText::new(title).size(23.0).strong());
+}
+
+fn card(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::group(ui.style())
+        .fill(color(32, 33, 39))
+        .stroke(egui::Stroke::new(1.0, color(48, 50, 58)))
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, content);
+}
+
+fn metric_card(ui: &mut egui::Ui, title: &str, value: &str, detail: &str) {
+    card(ui, |ui| {
+        ui.label(eyebrow(title));
+        ui.add_space(3.0);
+        ui.heading(egui::RichText::new(value).size(24.0).strong());
+        ui.label(muted(detail));
+    });
+}
+
+fn status_pill(ui: &mut egui::Ui, label: &str, warning: bool) {
+    let fill = if warning { color(65, 52, 43) } else { color(43, 61, 52) };
+    let foreground = if warning { color(221, 183, 145) } else { color(164, 207, 178) };
+    egui::Frame::default()
+        .fill(fill)
+        .inner_margin(egui::Margin { left: 7, right: 7, top: 3, bottom: 3 })
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(label).size(9.0).strong().color(foreground));
+        });
+}
+
+fn asterion_mark(ui: &mut egui::Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let center = rect.center();
+    let radius = size * 0.44;
+    painter.circle_filled(center, size * 0.49, color(35, 37, 44));
+    painter.circle_stroke(center, radius, egui::Stroke::new(1.2, color(91, 96, 110)));
+
+    let top = egui::pos2(center.x, center.y - size * 0.30);
+    let left = egui::pos2(center.x - size * 0.24, center.y + size * 0.26);
+    let right = egui::pos2(center.x + size * 0.24, center.y + size * 0.26);
+    let cross_left = egui::pos2(center.x - size * 0.14, center.y + size * 0.03);
+    let cross_right = egui::pos2(center.x + size * 0.14, center.y + size * 0.03);
+    let stroke = egui::Stroke::new((size * 0.075).max(1.8), color(225, 228, 235));
+    painter.line_segment([left, top], stroke);
+    painter.line_segment([top, right], stroke);
+    painter.line_segment([cross_left, cross_right], stroke);
+    painter.circle_filled(egui::pos2(center.x + size * 0.31, center.y - size * 0.29), size * 0.055, color(225, 228, 235));
+}
+
+fn nav_item(ui: &mut egui::Ui, page: &mut Page, target: Page, symbol: &str, label: &str) {
+    let selected = *page == target;
+    let text = format!("{symbol}   {label}");
+    let width = ui.available_width();
+    let response = ui.add_sized(
+        [width, 35.0],
+        egui::Button::new(egui::RichText::new(text).size(12.0).strong())
+            .fill(if selected { color(54, 56, 65) } else { egui::Color32::TRANSPARENT }),
+    );
+    if response.clicked() {
+        *page = target;
+    }
+}
+
+fn instance_summary(ui: &mut egui::Ui, instance: &Instance) {
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            asterion_mark(ui, 26.0);
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(&instance.name).strong());
+                ui.label(muted(format!("{} · iOS {} · {}", instance.product_type, instance.ios_version, instance.build)));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                status_pill(ui, if instance.supports_hakios() { "BOOT READY" } else { "STORED" }, !instance.supports_hakios());
+            });
+        });
+    });
+}
+
+fn open_path(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("explorer.exe").arg(path).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
+fn open_url(url: &str) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = Command::new("xdg-open").arg(url).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(url).spawn();
+    }
+}
+
+fn apply_theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = color(27, 28, 33);
+    visuals.window_fill = color(32, 33, 39);
+    visuals.extreme_bg_color = color(17, 18, 22);
+    visuals.faint_bg_color = color(40, 42, 49);
+    visuals.override_text_color = Some(color(232, 234, 239));
+    visuals.widgets.noninteractive.bg_fill = color(31, 32, 38);
+    visuals.widgets.inactive.bg_fill = color(45, 47, 55);
+    visuals.widgets.hovered.bg_fill = color(59, 62, 72);
+    visuals.widgets.active.bg_fill = color(76, 79, 91);
+    visuals.widgets.noninteractive.fg_stroke.color = color(190, 194, 204);
+    visuals.widgets.inactive.fg_stroke.color = color(220, 222, 230);
+    visuals.widgets.hovered.fg_stroke.color = egui::Color32::WHITE;
+    visuals.selection.bg_fill = color(79, 83, 96);
+    visuals.selection.stroke.color = egui::Color32::WHITE;
+    visuals.window_stroke.color = color(54, 57, 66);
+    ctx.set_visuals(visuals);
+}
+
 fn main() -> eframe::Result<()> {
+    // The matching SVG brand mark is shipped in assets/; this painter draws
+    // the same vector mark directly so it stays crisp at every UI scale.
+    let _brand_asset = include_str!("../assets/asterion-mark.svg");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1040.0, 760.0])
-            .with_min_inner_size([760.0, 600.0]),
+            .with_inner_size([1120.0, 790.0])
+            .with_min_inner_size([820.0, 640.0]),
         ..Default::default()
     };
 
@@ -443,4 +910,15 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|_cc| Ok(Box::<AsterionApp>::default())),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version_parts;
+
+    #[test]
+    fn compares_numeric_firmware_versions() {
+        assert!(version_parts("16.10") > version_parts("16.9"));
+        assert_eq!(version_parts("16.5"), vec![16, 5]);
+    }
 }

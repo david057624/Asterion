@@ -1,5 +1,5 @@
 #define AppName "Asterion"
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.0"
 #define AppPublisher "Asterion Project"
 #define AppExeName "asterion.exe"
 
@@ -32,6 +32,7 @@ Name: "installwsl"; Description: "Install WSL 2 and Ubuntu (required for experim
 [Files]
 Source: "..\target\release\asterion.exe"; DestDir: "{app}"; DestName: "asterion.exe"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\asterion-mark.svg"; DestDir: "{app}\assets"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Asterion"; Filename: "{app}\asterion.exe"; WorkingDir: "{app}"
