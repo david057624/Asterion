@@ -244,14 +244,14 @@ fi
 if env | grep -Eq '^(WAYLAND_DISPLAY|DISPLAY)='; then
   echo "Using the WSLg graphical display and virtual Ethernet networking."
   set +e
-  QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO="$AUDIO_BACKEND" qemu/run-darwin.sh 86400 -display gtk 2>&1 | tee logs/qemu.log
+  QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO="$AUDIO_BACKEND" qemu/run-darwin.sh 86400 -display gtk </dev/null 2>&1 | tee logs/qemu.log
   qemu_status=$?
   set -e
 else
   echo "WSLg was not detected; using VNC at 127.0.0.1:5900."
   echo "Virtual Ethernet networking remains enabled; audio output is unavailable in this fallback."
   set +e
-  QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO=none qemu/run-darwin.sh 86400 -display vnc=127.0.0.1:0 2>&1 | tee logs/qemu.log
+  QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO=none qemu/run-darwin.sh 86400 -display vnc=127.0.0.1:0 </dev/null 2>&1 | tee logs/qemu.log
   qemu_status=$?
   set -e
 fi
