@@ -113,7 +113,7 @@ if [ ! -f "$DEPS_MARKER" ] || [ "$deps_ok" -ne 1 ]; then
     sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
   fi
   for tool in python3 7z cc git lld-link qemu-system-aarch64 sha256sum; do
-    command -v "$tool" >/dev/null 2>&1 || { echo "Required command missing after installation: $tool" >&2; exit 1; }}
+    command -v "$tool" >/dev/null 2>&1 || { echo "Required command missing after installation: $tool" >&2; exit 1; }
   done
   touch "$DEPS_MARKER"
 else
@@ -138,7 +138,7 @@ if [ "$actual" != "63fc2b4633bac3af8e57dadab9f5a8d4cb940438" ]; then
   git -C "$HAKIOS_DIR" checkout --detach FETCH_HEAD
 fi
 actual=$(git -C "$HAKIOS_DIR" rev-parse HEAD)
-[ "$actual" = "63fc2b4633bac3af8e57dadab9f5a8d4cb940438" ] || {{ echo "HakiOS revision mismatch: $actual" >&2; exit 1; }}
+[ "$actual" = "63fc2b4633bac3af8e57dadab9f5a8d4cb940438" ] || { echo "HakiOS revision mismatch: $actual" >&2; exit 1; }
 cd "$HAKIOS_DIR"
 mkdir -p logs
 echo "Asterion: checking HakiOS build and QEMU prerequisites..."
