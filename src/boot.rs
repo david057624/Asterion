@@ -94,11 +94,13 @@ fn launch(script: &str) -> Result<()> {
 fn setup_and_clone(instance_id: &str) -> String {
     let dir = format!("$HOME/.asterion/instances/{instance_id}/hakios");
     let template = r#"set -Eeuo pipefail
+set -x
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo; echo "Asterion setup/boot failed (exit $rc). Review the stage logs above."; read -r -p "Press Enter to close this window..."; fi' EXIT
 export DEBIAN_FRONTEND=noninteractive
 ASTERION_STATE="$HOME/.asterion"
 DEPS_MARKER="$ASTERION_STATE/hakios-qemu-dependencies-v1"
 mkdir -p "$ASTERION_STATE"
+echo "Asterion trace: dependency check complete; preparing HakiOS checkout."
 deps_ok=1
 for tool in python3 7z cc git lld-link qemu-system-aarch64 sha256sum; do
   command -v "$tool" >/dev/null 2>&1 || deps_ok=0
@@ -111,14 +113,16 @@ if [ ! -f "$DEPS_MARKER" ] || [ "$deps_ok" -ne 1 ]; then
     sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
   fi
   for tool in python3 7z cc git lld-link qemu-system-aarch64 sha256sum; do
-    command -v "$tool" >/dev/null 2>&1 || {{ echo "Required command missing after installation: $tool" >&2; exit 1; }}
+    command -v "$tool" >/dev/null 2>&1 || { echo "Required command missing after installation: $tool" >&2; exit 1; }}
   done
   touch "$DEPS_MARKER"
 else
   echo "Asterion: HakiOS/QEMU dependencies are already installed."
 fi
 HAKIOS_DIR="@@HAKIOS_DIR@@"
+echo "Asterion trace: HAKIOS_DIR=$HAKIOS_DIR"
 mkdir -p "$(dirname "$HAKIOS_DIR")"
+echo "Asterion trace: checking Git checkout."
 if [ ! -d "$HAKIOS_DIR/.git" ]; then
   if [ -e "$HAKIOS_DIR" ]; then
     echo "The instance HakiOS folder exists but is not a Git checkout: $HAKIOS_DIR" >&2
@@ -127,6 +131,7 @@ if [ ! -d "$HAKIOS_DIR/.git" ]; then
   echo "Asterion: downloading the pinned HakiOS source..."
   git clone --no-checkout "https://github.com/oosexgang/hakios-xnu-kernel.git" "$HAKIOS_DIR"
 fi
+echo "Asterion trace: reading pinned HakiOS revision."
 actual=$(git -C "$HAKIOS_DIR" rev-parse HEAD 2>/dev/null || true)
 if [ "$actual" != "63fc2b4633bac3af8e57dadab9f5a8d4cb940438" ]; then
   git -C "$HAKIOS_DIR" fetch --depth 1 origin "63fc2b4633bac3af8e57dadab9f5a8d4cb940438"
