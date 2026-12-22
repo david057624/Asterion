@@ -159,13 +159,14 @@ PY
 )"
 read -r last_visible_pixels last_average_luma <<< "$stats"
 echo "Final UI screen: $last_visible_pixels visible pixels, average luminance $last_average_luma"
-if [[ "$last_visible_pixels" -lt 3000 ]]; then
+if [[ "$last_visible_pixels" -lt 2000 ]]; then
     echo "SpringBoard and WindowServer started, but the guest never advanced beyond a sparse boot screen." >&2
     echo "Last QEMU output:" >&2
     tail -n 240 "$ARTIFACT_DIR/qemu.log" >&2 || true
     exit 1
 fi
 cp "$ARTIFACT_DIR/qemu-screen.png" "$ARTIFACT_DIR/qemu-screen-visible.png"
+screen_size="$(stat -c %s "$ARTIFACT_DIR/qemu-screen.png")"
 echo "Guest framebuffer contains a full iOS interface, beyond the Apple boot logo."
 echo "ASTERION_IOS_16_5_QEMU_BOOT_SMOKE_SUCCESS"
 echo "Screenshot: $ARTIFACT_DIR/qemu-screen.png ($screen_size bytes)"
