@@ -15,7 +15,7 @@ use std::{
     process::Command,
     sync::mpsc::{self, Receiver, Sender},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use updater::UpdateInfo;
 
@@ -40,6 +40,7 @@ enum WorkerMessage {
     Catalog(Result<Vec<FirmwareRelease>, String>),
     Downloaded(Result<(PathBuf, FirmwareInfo, FirmwareRelease), String>),
     InstanceCreated(Result<Instance, String>),
+    BootCompleted { instance_id: String, result: Result<(), String> },
     UpdateChecked(Result<Option<UpdateInfo>, String>),
     UpdateInstallFailed(String),
 }
@@ -53,6 +54,7 @@ struct AsterionApp {
     catalog_loading: bool,
     download_loading: bool,
     creating_instance: bool,
+    booting_instance: Option<String>,
     firmware_path: Option<PathBuf>,
     firmware: Option<FirmwareInfo>,
     prepared_release: Option<FirmwareRelease>,
@@ -81,6 +83,7 @@ impl Default for AsterionApp {
             catalog_loading: false,
             download_loading: false,
             creating_instance: false,
+            booting_instance: None,
             firmware_path: None,
             firmware: None,
             prepared_release: None,
@@ -212,6 +215,45 @@ impl AsterionApp {
         });
     }
 
+    fn start_instance_boot(&mut self, instance: Instance) {
+        if !instance.supports_hakios() || self.booting_instance.is_some() {
+            return;
+        }
+
+        let instance_id = instance.id.clone();
+        let ipsw_path = instance.ipsw_path();
+        let instance_root = instance.root_dir();
+        let monitor_instance = instance.clone();
+        let sender = self.sender.clone();
+
+        self.booting_instance = Some(instance_id.clone());
+        self.status = format!("Preparing '{}' in WSL 2 and waiting for QEMU…", instance.name);
+        self.error = None;
+
+        thread::spawn(move || {
+            let result = (|| -> anyhow::Result<()> {
+                launch_ios16_5(&ipsw_path, &instance_root, &instance_id)
+                    .context("Could not start the HakiOS launcher")?;
+
+                // Keep the UI in a preparing state until QEMU actually opens its monitor.
+                let deadline = Instant::now() + Duration::from_secs(900);
+                while Instant::now() < deadline {
+                    if monitor_instance.is_running() {
+                        return Ok(());
+                    }
+                    thread::sleep(Duration::from_secs(2));
+                }
+
+                anyhow::bail!(
+                    "The WSL launcher opened, but QEMU did not become reachable within 15 minutes. Check the WSL console and the instance Logs folder for setup errors, then retry."
+                )
+            })()
+            .map_err(|error| format!("{error:#}"));
+
+            let _ = sender.send(WorkerMessage::BootCompleted { instance_id, result });
+        });
+    }
+
     fn check_for_updates(&mut self) {
         self.update_checking = true;
         self.update_message = "Checking GitHub for a published release…".into();
@@ -270,6 +312,29 @@ impl AsterionApp {
                         Err(error) => {
                             self.error = Some(format!("Could not create instance: {error}"));
                             self.status = "Instance creation failed".into();
+                        }
+                    }
+                }
+                WorkerMessage::BootCompleted { instance_id, result } => {
+                    if self.booting_instance.as_deref() == Some(instance_id.as_str()) {
+                        self.booting_instance = None;
+                    }
+                    match result {
+                        Ok(()) => {
+                            if let Some(item) = self.instances.iter_mut().find(|item| item.id == instance_id) {
+                                item.boot_status = "QEMU running".into();
+                                let _ = save_instance(item);
+                            }
+                            self.status = "iOS guest is running in QEMU".into();
+                            self.error = None;
+                        }
+                        Err(error) => {
+                            if let Some(item) = self.instances.iter_mut().find(|item| item.id == instance_id) {
+                                item.boot_status = "Boot failed".into();
+                                let _ = save_instance(item);
+                            }
+                            self.error = Some(format!("iOS boot failed: {error}"));
+                            self.status = "Boot did not reach QEMU".into();
                         }
                     }
                 }
@@ -523,6 +588,7 @@ impl AsterionApp {
     fn render_instances(&mut self, ui: &mut egui::Ui) {
         section_title(ui, "Workspace / Instances", "Saved instances");
         ui.label(muted("Each instance has its own firmware, system files, logs and tools folder."));
+        ui.label(muted("Boot is currently supported for iPhone X (iPhone10,3) running iOS 16.5 build 20F66. Other instances remain stored but cannot boot yet."));
         ui.add_space(12.0);
 
         ui.horizontal(|ui| {
@@ -554,6 +620,18 @@ impl AsterionApp {
                         )));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let running = instance.supports_hakios() && instance.is_running();
+                        let booting = self.booting_instance.as_deref() == Some(instance.id.as_str());
+                        if instance.supports_hakios() {
+                            let label = if booting { "Preparing…" } else if running { "Running" } else { "▶ Boot iOS" };
+                            let enabled = !running && !booting && self.booting_instance.is_none();
+                            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                                self.selected_instance = Some(instance.id.clone());
+                                self.start_instance_boot(instance.clone());
+                            }
+                        } else {
+                            ui.add_enabled(false, egui::Button::new("Boot unavailable"));
+                        }
                         if ui.selectable_label(is_selected, "Details").clicked() {
                             self.selected_instance = Some(instance.id.clone());
                         }
@@ -589,20 +667,15 @@ impl AsterionApp {
                         open_path(&instance.root_dir());
                     }
                     if instance.supports_hakios() {
-                        if ui.add_enabled(!running, egui::Button::new("▶  Boot iOS")).clicked() {
-                            match launch_ios16_5(&instance.ipsw_path(), &instance.root_dir(), &instance.id) {
-                                Ok(()) => {
-                                    if let Some(item) = self.instances.iter_mut().find(|item| item.id == instance.id) {
-                                        item.boot_status = "Boot process launched in WSL 2".into();
-                                        let _ = save_instance(item);
-                                    }
-                                    self.status = "HakiOS preparation and QEMU launch started".into();
-                                    self.error = None;
-                                }
-                                Err(error) => {
-                                    self.error = Some(format!("Could not launch instance: {error:#}"));
-                                }
-                            }
+                        let booting = self.booting_instance.as_deref() == Some(instance.id.as_str());
+                        let enabled = !running && !booting && self.booting_instance.is_none();
+                        let label = if booting { "Preparing iOS…" } else { "▶  Boot iOS" };
+                        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                            self.start_instance_boot(instance.clone());
+                        }
+                        if booting {
+                            ui.spinner();
+                            ui.label(muted("The WSL window is preparing the guest and waiting for QEMU to start."));
                         }
                         if running {
                             status_pill(ui, "RUNNING", false);
