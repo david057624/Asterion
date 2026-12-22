@@ -4,6 +4,7 @@ mod firmware;
 mod instances;
 mod updater;
 
+use anyhow::Context;
 use boot::launch_ios16_5;
 use devices::PROFILES;
 use eframe::egui;
