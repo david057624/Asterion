@@ -106,13 +106,15 @@ if (( ! springboard_seen || ! windowserver_seen )); then
 fi
 
 echo "SpringBoard and the 1125x2436 WindowServer display are running."
-echo "Waiting up to 10 minutes for iOS to draw real screen content (the initial black screen is expected)..."
-screen_deadline=$((SECONDS + 600))
-screen_ready=0
+echo "Allowing up to 9 minutes for SpringBoard to finish its first launch and draw the lock/home interface."
+echo "The Apple logo is only an intermediate boot screen and does not count as success."
+ui_deadline=$((SECONDS + 540))
 sample=0
-while (( SECONDS < screen_deadline )); do
+last_visible_pixels=0
+last_average_luma=0
+while (( SECONDS < ui_deadline )); do
     if ! kill -0 "$QEMU_PID" 2>/dev/null; then
-        echo "QEMU exited before the guest screen became visible." >&2
+        echo "QEMU exited before the iOS interface finished starting." >&2
         break
     fi
 
@@ -124,7 +126,6 @@ while (( SECONDS < screen_deadline )); do
     }
 
     sample=$((sample + 1))
-    # Downsample before counting bright pixels so this check stays inexpensive.
     stats="$(python3 - "$ARTIFACT_DIR/qemu-screen.png" <<'PY'
 from PIL import Image
 import sys
@@ -135,30 +136,36 @@ average = sum(pixels) / len(pixels)
 print(visible, f"{average:.2f}")
 PY
 )"
-    read -r visible_pixels average_luma <<< "$stats"
-    echo "Screen sample $sample: $visible_pixels visible pixels, average luminance $average_luma"
+    read -r last_visible_pixels last_average_luma <<< "$stats"
+    echo "UI sample $sample at +$((sample * 60))s: $last_visible_pixels visible pixels, average luminance $last_average_luma"
 
-    # A blank RAMFB image is entirely black. A visible lock screen or home screen easily
-    # exceeds this low threshold after downsampling.
-    if [[ "$visible_pixels" -ge 200 ]]; then
-        screen_ready=1
-        cp "$ARTIFACT_DIR/qemu-screen.png" "$ARTIFACT_DIR/qemu-screen-visible.png"
-        break
-    fi
-
-    # Preserve one diagnostic image per minute while waiting.
-    if (( sample % 3 == 0 )); then
-        cp "$ARTIFACT_DIR/qemu-screen.png" "$ARTIFACT_DIR/qemu-screen-sample-$sample.png"
-    fi
-    sleep 20
+    # Keep periodic screen captures so a stalled boot can be diagnosed after the run.
+    cp "$ARTIFACT_DIR/qemu-screen.png" "$ARTIFACT_DIR/qemu-screen-sample-$sample.png"
+    sleep 60
 done
 
-if [[ "$screen_ready" -ne 1 ]]; then
-    echo "SpringBoard and WindowServer started, but the framebuffer remained black for 10 minutes." >&2
+# The Apple boot logo alone is a small bright region (~1,200 pixels after downsampling).
+# A usable iOS lock/home interface should draw a substantially larger amount of content.
+qemu/screendump.sh "$ARTIFACT_DIR/qemu-screen.png" > "$ARTIFACT_DIR/screendump-final.log" 2>&1
+stats="$(python3 - "$ARTIFACT_DIR/qemu-screen.png" <<'PY'
+from PIL import Image
+import sys
+image = Image.open(sys.argv[1]).convert("L").resize((225, 487))
+pixels = list(image.getdata())
+visible = sum(pixel > 18 for pixel in pixels)
+average = sum(pixels) / len(pixels)
+print(visible, f"{average:.2f}")
+PY
+)"
+read -r last_visible_pixels last_average_luma <<< "$stats"
+echo "Final UI screen: $last_visible_pixels visible pixels, average luminance $last_average_luma"
+if [[ "$last_visible_pixels" -lt 3000 ]]; then
+    echo "SpringBoard and WindowServer started, but the guest never advanced beyond a sparse boot screen." >&2
     echo "Last QEMU output:" >&2
-    tail -n 220 "$ARTIFACT_DIR/qemu.log" >&2 || true
+    tail -n 240 "$ARTIFACT_DIR/qemu.log" >&2 || true
     exit 1
 fi
-echo "Guest framebuffer contains visible iOS screen content."
+cp "$ARTIFACT_DIR/qemu-screen.png" "$ARTIFACT_DIR/qemu-screen-visible.png"
+echo "Guest framebuffer contains a full iOS interface, beyond the Apple boot logo."
 echo "ASTERION_IOS_16_5_QEMU_BOOT_SMOKE_SUCCESS"
 echo "Screenshot: $ARTIFACT_DIR/qemu-screen.png ($screen_size bytes)"
