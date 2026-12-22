@@ -43,6 +43,7 @@ Name: "{autodesktop}\Asterion"; Filename: "{app}\asterion.exe"; WorkingDir: "{ap
 [Run]
 Filename: "{sys}\wsl.exe"; Parameters: "--install --distribution Ubuntu"; Description: "Install WSL 2 and Ubuntu"; Tasks: installwsl; Flags: postinstall waituntilterminated
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{tmp}\Configure-WSL.ps1"""; Description: "Configure WSL 2 resources for Asterion"; Tasks: installwsl; Flags: postinstall runhidden waituntilterminated
+Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Installing Microsoft Visual C++ runtime..."; Flags: runhidden waituntilterminated; Check: not IsVCRedistInstalled
 Filename: "{app}\asterion.exe"; Description: "Launch Asterion"; Flags: postinstall nowait skipifsilent
 
 [UninstallDelete]
