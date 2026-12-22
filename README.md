@@ -23,12 +23,12 @@ Asterion creates no instance folders during initial application setup. A folder 
     <instance-id>\
       instance.json                 device, firmware and boot metadata
       Firmware\firmware.ipsw        instance firmware
-      System\                       generated APFS images and loader
+      System\                       generated APFS images and identity loader
       Logs\                         HakiOS and QEMU logs
       Tools\                        reserved for compatible tools
 \`\`\`
 
-When possible, the instance firmware is hard-linked to the shared download cache to avoid duplicating a multi-gigabyte IPSW. If hard links are unavailable, Asterion copies the file.
+When possible, the instance firmware is hard-linked to the shared download cache to avoid duplicating a multi-gigabyte IPSW. If hard links are unavailable, Asterion copies the file. HakiOS's Linux build workspace is kept under the WSL user's \`~/.asterion/instances/<instance-id>\` directory so Linux build tools work on the WSL filesystem rather than slowly building on a Windows-mounted drive.
 
 ## Firmware
 
@@ -36,18 +36,31 @@ Asterion queries IPSW.me for firmware versions. Signed and unsigned releases can
 
 Downloading and inspecting an IPSW does not mean Asterion can boot it. Unsupported device/version combinations remain stored as firmware-only instances until a compatible boot implementation exists.
 
-## Experimental boot integration
+## Booting iOS 16.5
 
 The integrated HakiOS path currently targets:
 - Device: iPhone X (\`iPhone10,3\`)
 - Firmware: iOS 16.5, build \`20F66\`
 - Runtime: HakiOS on a generic ARM64 QEMU virtual machine through WSL 2
 
-For a supported instance, **Boot iOS** runs the HakiOS extraction, APFS image build, device identity/EFI loader build and QEMU launch. Build outputs and logs are copied into that instance's \`System\` and \`Logs\` folders.
+Create an iPhone X instance, download iOS 16.5 build 20F66, create the instance, and press **Boot iOS**. Asterion validates the exact IPSW checksum and product identity, prepares the HakiOS system images and the per-instance EFI loader, then launches QEMU in a separate WSLg window. The first boot needs about 12 GiB free in the WSL Linux filesystem; subsequent starts reuse the extracted firmware, APFS images and loader instead of rebuilding them each time.
 
-This is not a general iPhone emulator. QEMU emulates an ARM64 virtual machine; HakiOS provides a modified XNU/Darwin environment and compatibility components. It does not emulate an Apple A-series SoC, Secure Enclave, complete Apple boot chain or all iPhone hardware. The QEMU screen opens in a separate WSLg window, or VNC on localhost:5900 when WSLg is unavailable. In-app display integration is not implemented.
+Asterion enables QEMU's virtual Ethernet connection. When WSLg's PulseAudio socket and QEMU's PulseAudio backend are available, guest audio is routed back to Windows. The QEMU session is configured for up to 24 hours; closing the QEMU window ends it sooner.
 
-The GitHub Actions smoke test checks the boot stages and guest display output, but a complete interactive iOS home-screen experience must still be verified before Asterion is described as fully bootable.
+### Controls
+
+- Hold and drag the mouse in the QEMU window to touch the iOS screen.
+- \`H\` sends the Home button.
+- \`L\` sends the Lock/Power button.
+- \`Up\` and \`Down\` change volume.
+
+### What works, and what does not
+
+The pinned HakiOS QEMU profile documents a working display, mouse-as-touch input, keyboard buttons, virtual storage, virtio-net networking and virtio sound. Its QEMU device uses software rendering; it has no GPU acceleration.
+
+This is not a complete iPhone emulator. It does not emulate an Apple A-series SoC, Secure Enclave, cellular modem, camera, Bluetooth, Face ID, haptics or the full physical boot chain. Apple activation, Apple ID, iCloud and the App Store are not supported. The current QEMU profile also does not preserve \`/private/var\` across sessions, so guest settings and application data may reset when QEMU exits. In-app display integration is not implemented; iOS opens in a separate QEMU window.
+
+The GitHub Actions boot test has captured the iOS 16.5 Home Screen in QEMU. Interactive app coverage and long-session stability still need testing on end-user Windows/WSL2 installations.
 
 ## Signing and jailbreak tools
 

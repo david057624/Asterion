@@ -1,5 +1,5 @@
 #define AppName "Asterion"
-#define AppVersion "0.2.0"
+#define AppVersion "0.3.0"
 #define AppPublisher "Asterion Project"
 #define AppExeName "asterion.exe"
 

@@ -608,7 +608,12 @@ impl AsterionApp {
                     }
                 });
                 if instance.supports_hakios() {
-                    ui.label(muted("First boot builds HakiOS system images and the per-instance loader before opening QEMU."));
+                    ui.label(muted("First boot prepares HakiOS system images and the per-instance loader. Later boots reuse those files."));
+                    ui.separator();
+                    ui.label(egui::RichText::new("QEMU CONTROLS").size(9.0).strong().color(color(129, 134, 147)));
+                    ui.label("Hold and drag the mouse in the QEMU window to touch the screen. Press H for Home, L for Lock/Power, and Up/Down for volume.");
+                    ui.label(muted("Connectivity: virtual Ethernet with QEMU NAT. Audio: routed through WSLg when its PulseAudio backend is available."));
+                    ui.label(muted("Limitations: software-rendered graphics (no GPU acceleration), no Apple activation/iCloud/App Store, and /private/var data is not yet preserved between sessions."));
                 } else {
                     ui.label(muted("This firmware is saved and inspected, but no compatible boot implementation is available yet. Apple signing status is not the reason."));
                 }

@@ -96,14 +96,27 @@ fn setup_and_clone(instance_id: &str) -> String {
     let template = r#"set -Eeuo pipefail
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo; echo "Asterion setup/boot failed (exit $rc). Review the stage logs above."; read -r -p "Press Enter to close this window..."; fi' EXIT
 export DEBIAN_FRONTEND=noninteractive
-sudo apt-get update
-sudo apt-get install -y build-essential clang lld lz4 python3 git make qemu-system-arm qemu-system-gui qemu-efi-aarch64 7zip util-linux curl xz-utils
-if ! command -v 7z >/dev/null 2>&1 && command -v 7zz >/dev/null 2>&1; then
-  sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
-fi
+ASTERION_STATE="$HOME/.asterion"
+DEPS_MARKER="$ASTERION_STATE/hakios-qemu-dependencies-v1"
+mkdir -p "$ASTERION_STATE"
+deps_ok=1
 for tool in python3 7z cc git lld-link qemu-system-aarch64 sha256sum; do
-  command -v "$tool" >/dev/null 2>&1 || { echo "Required command missing: $tool" >&2; exit 1; }
+  command -v "$tool" >/dev/null 2>&1 || deps_ok=0
 done
+if [ ! -f "$DEPS_MARKER" ] || [ "$deps_ok" -ne 1 ]; then
+  echo "Asterion: installing HakiOS/QEMU dependencies (one-time setup)..."
+  sudo apt-get update
+  sudo apt-get install -y build-essential clang lld lz4 python3 git make qemu-system-arm qemu-system-gui qemu-efi-aarch64 7zip util-linux curl xz-utils libpulse0
+  if ! command -v 7z >/dev/null 2>&1 && command -v 7zz >/dev/null 2>&1; then
+    sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
+  fi
+  for tool in python3 7z cc git lld-link qemu-system-aarch64 sha256sum; do
+    command -v "$tool" >/dev/null 2>&1 || {{ echo "Required command missing after installation: $tool" >&2; exit 1; }}
+  done
+  touch "$DEPS_MARKER"
+else
+  echo "Asterion: HakiOS/QEMU dependencies are already installed."
+fi
 HAKIOS_DIR="@@HAKIOS_DIR@@"
 mkdir -p "$(dirname "$HAKIOS_DIR")"
 if [ ! -d "$HAKIOS_DIR/.git" ]; then
@@ -111,23 +124,20 @@ if [ ! -d "$HAKIOS_DIR/.git" ]; then
     echo "The instance HakiOS folder exists but is not a Git checkout: $HAKIOS_DIR" >&2
     exit 1
   fi
-  git clone "https://github.com/oosexgang/hakios-xnu-kernel.git" "$HAKIOS_DIR"
+  echo "Asterion: downloading the pinned HakiOS source..."
+  git clone --no-checkout "https://github.com/oosexgang/hakios-xnu-kernel.git" "$HAKIOS_DIR"
 fi
-git -C "$HAKIOS_DIR" fetch --depth 1 origin "63fc2b4633bac3af8e57dadab9f5a8d4cb940438"
-git -C "$HAKIOS_DIR" checkout --detach FETCH_HEAD
+actual=$(git -C "$HAKIOS_DIR" rev-parse HEAD 2>/dev/null || true)
+if [ "$actual" != "63fc2b4633bac3af8e57dadab9f5a8d4cb940438" ]; then
+  git -C "$HAKIOS_DIR" fetch --depth 1 origin "63fc2b4633bac3af8e57dadab9f5a8d4cb940438"
+  git -C "$HAKIOS_DIR" checkout --detach FETCH_HEAD
+fi
 actual=$(git -C "$HAKIOS_DIR" rev-parse HEAD)
-[ "$actual" = "63fc2b4633bac3af8e57dadab9f5a8d4cb940438" ] || { echo "HakiOS revision mismatch: $actual" >&2; exit 1; }
+[ "$actual" = "63fc2b4633bac3af8e57dadab9f5a8d4cb940438" ] || {{ echo "HakiOS revision mismatch: $actual" >&2; exit 1; }}
 cd "$HAKIOS_DIR"
-cp userland/rc.jobs.unlock userland/rc.jobs.asterion
-printf '\n# Fallback: ask SpringBoard to dismiss the virtual lock screen.\n/redwood/bin/rwtouch wait 50 notify com.hakios.unlock &\n' >> userland/rc.jobs.asterion
 mkdir -p logs
 echo "Asterion: checking HakiOS build and QEMU prerequisites..."
 make doctor 2>&1 | tee logs/doctor.log
-free_kb=$(df -Pk "$HOME" | awk 'NR == 2 {print $4}')
-if [ -z "$free_kb" ] || [ "$free_kb" -lt 12582912 ]; then
-  echo "At least 12 GiB must be free in the WSL Linux filesystem." >&2
-  exit 1
-fi
 "#;
     template.replace("@@HAKIOS_DIR@@", &dir)
 }
@@ -155,8 +165,25 @@ INSTANCE=$(wslpath -a "$INSTANCE_WIN")
 echo
 echo "Asterion: verifying the iOS 16.5 IPSW checksum..."
 echo "{}  $IPSW" | sha256sum --check -
-echo "Asterion: extracting iPhone X iOS 16.5 (20F66)..."
-sysimage/unpack.sh "$IPSW" 2>&1 | tee logs/unpack.log
+needs_unpack=0
+for marker in sysimage/.done-rootfs sysimage/.done-cryptex sysimage/.done-cryptex-app; do
+  [ -f "$marker" ] || needs_unpack=1
+done
+[ -s sysimage/DeviceTree.d22ap.im4p ] || needs_unpack=1
+for directory in sysimage/rootfs sysimage/cryptex sysimage/cryptex-app; do
+  [ -d "$directory" ] || needs_unpack=1
+done
+if [ "$needs_unpack" -eq 1 ]; then
+  free_kb=$(df -Pk "$HOME" | awk 'NR == 2 {{print $4}}')
+  if [ -z "$free_kb" ] || [ "$free_kb" -lt 12582912 ]; then
+    echo "At least 12 GiB must be free in the WSL Linux filesystem for first-time extraction." >&2
+    exit 1
+  fi
+  echo "Asterion: extracting iPhone X iOS 16.5 (20F66) for this instance..."
+  sysimage/unpack.sh "$IPSW" 2>&1 | tee logs/unpack.log
+else
+  echo "Asterion: reusing this instance's extracted iOS firmware."
+fi
 for marker in sysimage/.done-rootfs sysimage/.done-cryptex sysimage/.done-cryptex-app; do
   [ -f "$marker" ] || {{ echo "HakiOS unpack step did not create marker $marker" >&2; exit 1; }}
 done
@@ -164,14 +191,34 @@ done
 for directory in sysimage/rootfs sysimage/cryptex sysimage/cryptex-app; do
   [ -d "$directory" ] || {{ echo "HakiOS output directory missing: $directory" >&2; exit 1; }}
 done
-echo "Asterion: building Darwin APFS images from HakiOS prebuilt userland..."
-PREBUILT=1 REST=1 RC_JOBS=rc.jobs.asterion userland/build.sh 2>&1 | tee logs/userland.log
+
+# Generate Asterion's unlock job without changing the file timestamp unless it actually differs.
+tmp_jobs=$(mktemp)
+cat userland/rc.jobs.unlock > "$tmp_jobs"
+printf '\n# Fallback: ask SpringBoard to dismiss the virtual lock screen.\n/redwood/bin/rwtouch wait 50 notify com.hakios.unlock &\n' >> "$tmp_jobs"
+if ! cmp -s "$tmp_jobs" userland/rc.jobs.asterion 2>/dev/null; then
+  cp "$tmp_jobs" userland/rc.jobs.asterion
+fi
+rm -f "$tmp_jobs"
+
+USERLAND_MARKER=".asterion-userland-ready"
+if [ ! -s userland/root.apfs ] || [ ! -s userland/system.apfs ] || [ ! -f "$USERLAND_MARKER" ] || [ userland/rc.jobs.asterion -nt "$USERLAND_MARKER" ]; then
+  echo "Asterion: preparing Darwin APFS images from the pinned prebuilt userland..."
+  PREBUILT=1 REST=1 RC_JOBS=rc.jobs.asterion userland/build.sh 2>&1 | tee logs/userland.log
+  touch "$USERLAND_MARKER"
+else
+  echo "Asterion: reusing this instance's prepared APFS images."
+fi
 for image in userland/root.apfs userland/system.apfs; do
   [ -s "$image" ] || {{ echo "HakiOS did not create $image" >&2; exit 1; }}
 done
-echo "Asterion: generating the device identity and EFI loader..."
-xnuloader/mkidentity.sh sysimage/DeviceTree.d22ap.im4p 2>&1 | tee logs/identity.log
-make loader 2>&1 | tee logs/loader.log
+if [ ! -s xnuloader/loader.efi ] || [ sysimage/DeviceTree.d22ap.im4p -nt xnuloader/loader.efi ]; then
+  echo "Asterion: generating the device identity and EFI loader..."
+  xnuloader/mkidentity.sh sysimage/DeviceTree.d22ap.im4p 2>&1 | tee logs/identity.log
+  make loader 2>&1 | tee logs/loader.log
+else
+  echo "Asterion: reusing this instance's identity-specific EFI loader."
+fi
 [ -s xnuloader/loader.efi ] || {{ echo "HakiOS did not create xnuloader/loader.efi" >&2; exit 1; }}
 mkdir -p "$INSTANCE/System" "$INSTANCE/Logs"
 cp userland/root.apfs userland/system.apfs xnuloader/loader.efi "$INSTANCE/System/"
@@ -179,17 +226,27 @@ cp sysimage/DeviceTree.d22ap.im4p "$INSTANCE/System/"
 cp logs/*.log "$INSTANCE/Logs/" 2>/dev/null || true
 echo
 echo "Asterion: launching Darwin 16.5 in QEMU."
-echo "The QEMU display opens separately; the first boot may remain black for several minutes."
+echo "This session can run for up to 24 hours. Close the QEMU window to end it sooner."
+echo "Input: hold/drag the mouse to touch; H = Home; L = Lock; Up/Down = volume."
+INSTANCE_SLOT={}
+AUDIO_BACKEND=none
+if [ -n "${{PULSE_SERVER:-}}" ] && find /usr/lib -type f -path '*/qemu/audio-pa.so' -print -quit 2>/dev/null | grep -q .; then
+  AUDIO_BACKEND=pa
+  echo "WSLg PulseAudio detected: guest audio will be routed to Windows."
+else
+  echo "No WSLg PulseAudio backend found: guest audio will be silent on the host."
+fi
 if env | grep -Eq '^(WAYLAND_DISPLAY|DISPLAY)='; then
-  echo "Using the WSLg graphical display."
+  echo "Using the WSLg graphical display and virtual Ethernet networking."
   set +e
-  QEMU_NET=1 QEMU_RAM_GB=7 qemu/run-darwin.sh 1200 -display gtk 2>&1 | tee logs/qemu.log
+  QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO="$AUDIO_BACKEND" qemu/run-darwin.sh 86400 -display gtk 2>&1 | tee logs/qemu.log
   qemu_status=$?
   set -e
 else
   echo "WSLg was not detected; using VNC at 127.0.0.1:5900."
+  echo "Virtual Ethernet networking remains enabled; audio output is unavailable in this fallback."
   set +e
-  QEMU_NET=1 QEMU_RAM_GB=7 qemu/run-darwin.sh 1200 -display vnc=127.0.0.1:0 2>&1 | tee logs/qemu.log
+  QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO=none qemu/run-darwin.sh 86400 -display vnc=127.0.0.1:0 2>&1 | tee logs/qemu.log
   qemu_status=$?
   set -e
 fi
@@ -204,7 +261,8 @@ read -r -p "Press Enter to close this window..."
         setup_and_clone(instance_id),
         shell_quote(ipsw),
         shell_quote(instance),
-        IOS_16_5_IPSW_SHA256
+        IOS_16_5_IPSW_SHA256,
+        instance_id.rsplit('-').next().and_then(|value| value.parse::<u64>().ok()).unwrap_or(0) % 1000
     );
     launch(&script)
 }
