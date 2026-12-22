@@ -34,6 +34,7 @@ Source: "..\target\release\asterion.exe"; DestDir: "{app}"; DestName: "asterion.
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\asterion-mark.svg"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "Configure-WSL.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall
+Source: "vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]
 Name: "{group}\Asterion"; Filename: "{app}\asterion.exe"; WorkingDir: "{app}"
@@ -46,3 +47,13 @@ Filename: "{app}\asterion.exe"; Description: "Launch Asterion"; Flags: postinsta
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
+
+[Code]
+function IsVCRedistInstalled: Boolean;
+var
+  Installed: Cardinal;
+begin
+  Result := RegQueryDWordValue(HKLM64,
+    'SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64',
+    'Installed', Installed) and (Installed = 1);
+end;
