@@ -123,6 +123,10 @@ git -C "{dir}" checkout --detach FETCH_HEAD
 actual=$(git -C "{dir}" rev-parse HEAD)
 [ "$actual" = "{rev}" ] || {{ echo "HakiOS revision mismatch: $actual" >&2; exit 1; }}
 cd "{dir}"
+# Keep HakiOS's touch swipe, then use its documented notification as a fallback
+# in case the virtual touch device does not dismiss the first-boot lock screen.
+cp userland/rc.jobs.unlock userland/rc.jobs.asterion
+printf '\n# Fallback for QEMU: ask SpringBoard to dismiss the lock screen.\n/redwood/bin/rwtouch wait 50 notify com.hakios.unlock &\n' >> userland/rc.jobs.asterion
 mkdir -p logs
 echo "Asterion: checking HakiOS build and QEMU prerequisites..."
 make doctor 2>&1 | tee logs/doctor.log
@@ -161,7 +165,7 @@ for directory in sysimage/rootfs sysimage/cryptex sysimage/cryptex-app; do
   [ -d "$directory" ] || {{ echo "HakiOS unpack step did not create directory $directory" >&2; exit 1; }}
 done
 echo "Asterion: building Darwin APFS images from HakiOS prebuilt userland..."
-PREBUILT=1 REST=1 RC_JOBS=rc.jobs.unlock userland/build.sh 2>&1 | tee logs/userland.log
+PREBUILT=1 REST=1 RC_JOBS=rc.jobs.asterion userland/build.sh 2>&1 | tee logs/userland.log
 for image in userland/root.apfs userland/system.apfs; do
   [ -s "$image" ] || {{ echo "HakiOS did not create $image" >&2; exit 1; }}
 done

@@ -31,6 +31,10 @@ git -C "$HAKIOS_DIR" checkout --detach FETCH_HEAD
 test "$(git -C "$HAKIOS_DIR" rev-parse HEAD)" = "$HAKIOS_REV"
 
 cd "$HAKIOS_DIR"
+# Keep HakiOS's touch swipe, then use its documented notification as a fallback
+# in case the virtual touch device does not dismiss the first-boot lock screen.
+cp userland/rc.jobs.unlock userland/rc.jobs.asterion
+printf '\n# Fallback for QEMU: ask SpringBoard to dismiss the lock screen.\n/redwood/bin/rwtouch wait 50 notify com.hakios.unlock &\n' >> userland/rc.jobs.asterion
 # Ubuntu may provide 7zz; HakiOS sysimage/unpack.sh requires the legacy 7z command.
 if ! command -v 7z >/dev/null 2>&1 && command -v 7zz >/dev/null 2>&1; then
     sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
@@ -66,7 +70,7 @@ done
 rm -f "$IPSW"
 
 echo "== Build the APFS root and system images =="
-PREBUILT=1 REST=1 RC_JOBS=rc.jobs.unlock userland/build.sh 2>&1 | tee "$ARTIFACT_DIR/userland.log"
+PREBUILT=1 REST=1 RC_JOBS=rc.jobs.asterion userland/build.sh 2>&1 | tee "$ARTIFACT_DIR/userland.log"
 test -s userland/root.apfs
 test -s userland/system.apfs
 
