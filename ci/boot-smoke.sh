@@ -56,6 +56,13 @@ echo "$IPSW_SHA256  $IPSW" | sha256sum --check -
 
 echo "== Extract the Darwin 16.5 system files =="
 sysimage/unpack.sh "$IPSW" 2>&1 | tee "$ARTIFACT_DIR/unpack.log"
+for marker in sysimage/.done-rootfs sysimage/.done-cryptex sysimage/.done-cryptex-app; do
+    test -f "$marker" || { echo "HakiOS unpack marker missing: $marker" >&2; exit 1; }
+done
+test -s sysimage/DeviceTree.d22ap.im4p
+for directory in sysimage/rootfs sysimage/cryptex sysimage/cryptex-app; do
+    test -d "$directory" || { echo "HakiOS output directory missing: $directory" >&2; exit 1; }
+done
 rm -f "$IPSW"
 
 echo "== Build the APFS root and system images =="

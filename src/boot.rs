@@ -153,8 +153,12 @@ echo "Asterion: verifying the iOS 16.5 IPSW checksum..."
 echo "{}  $IPSW" | sha256sum --check -
 echo "Asterion: extracting iPhone X iOS 16.5 (20F66)..."
 sysimage/unpack.sh "$IPSW" 2>&1 | tee logs/unpack.log
-for input in sysimage/.done-rootfs sysimage/.done-cryptex sysimage/.done-cryptex-app sysimage/DeviceTree.d22ap.im4p; do
-  [ -s "$input" ] || {{ echo "HakiOS unpack step did not create $input" >&2; exit 1; }}
+for marker in sysimage/.done-rootfs sysimage/.done-cryptex sysimage/.done-cryptex-app; do
+  [ -f "$marker" ] || {{ echo "HakiOS unpack step did not create marker $marker" >&2; exit 1; }}
+done
+[ -s sysimage/DeviceTree.d22ap.im4p ] || {{ echo "HakiOS unpack step did not create a valid device tree" >&2; exit 1; }}
+for directory in sysimage/rootfs sysimage/cryptex sysimage/cryptex-app; do
+  [ -d "$directory" ] || {{ echo "HakiOS unpack step did not create directory $directory" >&2; exit 1; }}
 done
 echo "Asterion: building Darwin APFS images from HakiOS prebuilt userland..."
 PREBUILT=1 REST=1 userland/build.sh 2>&1 | tee logs/userland.log
