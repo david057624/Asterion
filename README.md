@@ -8,6 +8,8 @@ The GitHub Actions build produces \`Asterion-Setup-x64.exe\`. The installer:
 - Installs Asterion under \`C:\Program Files\Asterion\`.
 - Adds an Asterion Start Menu shortcut and offers an optional desktop shortcut.
 - Offers WSL 2 and Ubuntu installation for the current experimental HakiOS boot path.
+- Configures WSL 2 memory, processor and swap limits based on the host PC while preserving unrelated `.wslconfig` settings.
+- Asterion installs its HakiOS/QEMU Linux dependencies automatically on the first iOS boot.
 - Offers to launch Asterion when setup finishes.
 
 Application data is stored separately under \`%LOCALAPPDATA%\Asterion\`. Updating or uninstalling the application does not remove saved instances or downloaded firmware.
