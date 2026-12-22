@@ -356,7 +356,7 @@ impl AsterionApp {
 
         card(ui, |ui| {
             ui.label(eyebrow("DEVICE PROFILE"));
-            egui::ComboBox::from_id_salt("device_picker")
+            let device_changed = egui::ComboBox::from_id_salt("device_picker")
                 .width(ui.available_width().min(470.0))
                 .selected_text(format!(
                     "{}  ·  {}  ·  {}",
@@ -372,7 +372,18 @@ impl AsterionApp {
                             format!("{}  ·  {}  ·  {}", profile.name, profile.identifier, profile.soc),
                         );
                     }
-                });
+                })
+                .response
+                .changed();
+
+            if device_changed {
+                self.firmware = None;
+                self.firmware_path = None;
+                self.prepared_release = None;
+                self.firmware_versions.clear();
+                self.selected_version = 0;
+                self.refresh_catalog();
+            }
 
             if ui.button("↻  Refresh firmware list").clicked() && !self.catalog_loading {
                 self.firmware = None;
