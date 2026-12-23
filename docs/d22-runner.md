@@ -1,0 +1,40 @@
+# D22 direct-kernel bring-up
+
+Asterion now includes `qemu/run-d22.sh`, a guarded launcher for the experimental D22/T8015 QEMU machine.
+
+## Required inputs
+
+The launcher expects user-supplied, already extracted firmware files:
+
+- A decrypted 64-bit XNU kernelcache Mach-O.
+- The decoded D22AP device tree.
+- A ramdisk image.
+- The trust-cache payload in the format expected by the D22 loader.
+- An NVRAM proxy blob of at least 8192 bytes.
+
+No Apple firmware, decryption keys, tickets, or device-specific data are included in the repository. The launcher checks that all files exist, are non-empty, and that the kernelcache contains a 64-bit Mach-O header before starting QEMU.
+
+## Run
+
+From the repository root in WSL/Linux, after downloading and extracting the `asterion-d22-qemu-build` CI artifact:
+
+```sh
+export D22_QEMU="$PWD/d22-qemu-logs/bin/qemu-system-aarch64"
+export D22_KERNELCACHE="/path/to/decrypted-kernelcache"
+export D22_DEVICETREE="/path/to/DeviceTree.d22ap"
+export D22_RAMDISK="/path/to/ramdisk"
+export D22_TRUSTCACHE="/path/to/trustcache"
+export D22_NVRAM="/path/to/nvram-proxy"
+export D22_RAM_SIZE=3G
+bash qemu/run-d22.sh
+```
+
+Use `bash qemu/run-d22.sh --help` for the input list.
+
+## Runtime configuration and limits
+
+The runner selects six vCPUs, 3 GiB RAM by default, multi-threaded TCG, and a 2 GiB translation-block cache. RAM size suffixes are converted to bytes before being passed to the D22 machine's custom `ram-size` property; the upstream setter uses `strtoull` and does not understand suffixes itself.
+
+This is a direct XNU kernel hand-off. It does not emulate the immutable BootROM, a complete iBoot chain, USB DFU, SEP, or checkm8. The D22 display/DCP callback is still an empty stub, so the runner is serial-console-only. It cannot produce a guest screen or demonstrate 15–30 FPS. A real frame-rate target requires implementing and validating the A11 display controller/DCP path and guest-visible scanout first.
+
+The six CPU profiles currently use the Cortex-A57 TCG execution backend with Apple identity overlays. Multi-threaded TCG is a host performance setting, not cycle-accurate A11 emulation. Actual guest performance must be measured after a successful kernel boot.
