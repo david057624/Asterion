@@ -156,5 +156,14 @@ if ! grep -Eiq 'd22' "$LOG_DIR/machines.txt"; then
     exit 1
 fi
 
+"$QEMU" -device help | tee "$LOG_DIR/devices.txt"
+for device in apple.aic apple.s5l-uart apple.t8015-pmgr; do
+    if ! grep -Fq "$device" "$LOG_DIR/devices.txt"; then
+        echo "The built QEMU binary did not register required Apple device: $device" >&2
+        exit 1
+    fi
+done
+
+echo "Verified D22 machine and Apple AIC, S5L UART and T8015 PMGR device registration."
 echo "D22_QEMU_BUILD_SUCCESS"
 echo "Binary: $QEMU"
