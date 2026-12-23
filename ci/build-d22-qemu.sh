@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Build the upstream D22/D221 QEMU research machine in an isolated CI workspace.
+# This does not install or replace the system QEMU binary.
+readonly REPO_URL="https://github.com/KpwnZ/d22-qemu.git"
+readonly PINNED_COMMIT="4d7ed4c98fd9f0ac8b28e02392fa21f0123d35e1"
+readonly SOURCE_DIR="${RUNNER_TEMP:-/tmp}/asterion-d22-qemu-src"
+readonly BUILD_DIR="${RUNNER_TEMP:-/tmp}/asterion-d22-qemu-build"
+readonly LOG_DIR="${GITHUB_WORKSPACE:-$PWD}/d22-qemu-logs"
+
+mkdir -p "$LOG_DIR"
+{
+    echo "D22 QEMU upstream: $REPO_URL"
+    echo "Pinned commit: $PINNED_COMMIT"
+    echo "Build host: $(uname -a)"
+    echo "Compiler: $(cc --version | head -n 1)"
+    echo "Meson: $(meson --version)"
+} | tee "$LOG_DIR/build-environment.txt"
+
+git init "$SOURCE_DIR"
+git -C "$SOURCE_DIR" remote add origin "$REPO_URL"
+git -C "$SOURCE_DIR" fetch --depth 1 origin "$PINNED_COMMIT"
+git -C "$SOURCE_DIR" checkout --detach FETCH_HEAD
+actual="$(git -C "$SOURCE_DIR" rev-parse HEAD)"
+test "$actual" = "$PINNED_COMMIT"
+git -C "$SOURCE_DIR" submodule status > "$LOG_DIR/submodules-before.txt"
+
+mkdir -p "$BUILD_DIR"
+cd "$BUILD_DIR"
+
+# D22's original fork is based on QEMU 6.1.94. Disable optional host UI and
+# integration libraries to make this a deterministic headless build check.
+"$SOURCE_DIR/configure" \
+    --target-list=aarch64-softmmu \
+    --disable-werror \
+    --disable-gtk \
+    --disable-sdl \
+    --disable-opengl \
+    --disable-virglrenderer \
+    --disable-spice \
+    --disable-slirp \
+    --disable-capstone \
+    --disable-tools \
+    --enable-vnc 2>&1 | tee "$LOG_DIR/configure.log"
+
+make -j2 qemu-system-aarch64 2>&1 | tee "$LOG_DIR/build.log"
+
+QEMU="$BUILD_DIR/qemu-system-aarch64"
+test -x "$QEMU"
+"$QEMU" --version | tee "$LOG_DIR/version.txt"
+"$QEMU" -M help | tee "$LOG_DIR/machines.txt"
+
+if ! grep -Eq '(^|[[:space:]])d22-idevice([[:space:]]|$)' "$LOG_DIR/machines.txt"; then
+    echo "The built QEMU binary does not list the d22-idevice machine." >&2
+    exit 1
+fi
+
+echo "D22_QEMU_BUILD_SUCCESS"
+echo "Binary: $QEMU"
