@@ -11,6 +11,7 @@
 #include "qemu/osdep.h"
 #include "qemu/module.h"
 #include "qemu/error-report.h"
+#include "qapi/error.h"
 #include "qemu/bswap.h"
 #include "hw/sysbus.h"
 #include "hw/arm/xnu.h"
