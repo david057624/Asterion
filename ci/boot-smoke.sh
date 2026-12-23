@@ -31,6 +31,21 @@ git -C "$HAKIOS_DIR" checkout --detach FETCH_HEAD
 test "$(git -C "$HAKIOS_DIR" rev-parse HEAD)" = "$HAKIOS_REV"
 
 cd "$HAKIOS_DIR"
+# Exercise the same multi-vCPU, multi-threaded TCG profile used by the Windows launcher.
+python3 - <<'PY'
+from pathlib import Path
+p = Path("qemu/run.sh")
+s = p.read_text()
+old = "-accel tcg,tb-size=${QEMU_TB_MB:-384} \\"
+new = "-accel tcg,tb-size=${QEMU_TB_MB:-384},thread=${QEMU_TCG_THREAD:-multi} \\"
+if old in s:
+    s = s.replace(old, new, 1)
+elif new not in s:
+    raise SystemExit("Could not locate the expected QEMU TCG accelerator setting.")
+p.write_text(s)
+if new not in p.read_text():
+    raise SystemExit("Multi-threaded TCG patch verification failed.")
+PY
 # Keep HakiOS's touch swipe, then use its documented notification as a fallback
 # in case the virtual touch device does not dismiss the first-boot lock screen.
 cp userland/rc.jobs.unlock userland/rc.jobs.asterion
@@ -80,7 +95,7 @@ make loader 2>&1 | tee "$ARTIFACT_DIR/loader.log"
 test -s xnuloader/loader.efi
 
 echo "== Boot Darwin in headless QEMU =="
-QEMU_RAM_GB=7 QEMU_NET=1 qemu/run-darwin.sh 1200 -display none \
+QEMU_SMP=4 CMDLINE=cpus=4 QEMU_TCG_THREAD=multi QEMU_RAM_GB=7 QEMU_NET=1 qemu/run-darwin.sh 1200 -display none \
     > "$ARTIFACT_DIR/qemu.log" 2>&1 &
 QEMU_PID=$!
 
