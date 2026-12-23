@@ -140,6 +140,21 @@ fi
 actual=$(git -C "$HAKIOS_DIR" rev-parse HEAD)
 [ "$actual" = "63fc2b4633bac3af8e57dadab9f5a8d4cb940438" ] || { echo "HakiOS revision mismatch: $actual" >&2; exit 1; }
 cd "$HAKIOS_DIR"
+# Enable multi-threaded TCG and four guest CPUs for a more responsive iOS UI.
+python3 - <<'PY'
+from pathlib import Path
+p = Path("qemu/run.sh")
+s = p.read_text()
+old = "-accel tcg,tb-size=${{QEMU_TB_MB:-384}} \\"
+new = "-accel tcg,tb-size=${{QEMU_TB_MB:-384}},thread=${{QEMU_TCG_THREAD:-multi}} \\"
+if old in s:
+    s = s.replace(old, new, 1)
+elif new not in s:
+    raise SystemExit("Could not locate the expected QEMU TCG accelerator setting.")
+p.write_text(s)
+if new not in p.read_text():
+    raise SystemExit("Multi-threaded TCG patch verification failed.")
+PY
 mkdir -p logs
 echo "Asterion: checking HakiOS build and QEMU prerequisites..."
 make doctor 2>&1 | tee logs/doctor.log
@@ -244,14 +259,14 @@ fi
 if env | grep -Eq '^(WAYLAND_DISPLAY|DISPLAY)='; then
   echo "Using the WSLg graphical display and virtual Ethernet networking."
   set +e
-  env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET GDK_BACKEND=x11 QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO="$AUDIO_BACKEND" qemu/run-darwin.sh 86400 -display gtk,zoom-to-fit=on </dev/null 2>&1 | tee logs/qemu.log
+  env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET GDK_BACKEND=x11 QEMU_SMP=4 CMDLINE=cpus=4 QEMU_TCG_THREAD=multi QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO="$AUDIO_BACKEND" qemu/run-darwin.sh 86400 -display gtk,zoom-to-fit=on </dev/null 2>&1 | tee logs/qemu.log
   qemu_status=$?
   set -e
 else
   echo "WSLg was not detected; using VNC at 127.0.0.1:5900."
   echo "Virtual Ethernet networking remains enabled; audio output is unavailable in this fallback."
   set +e
-  QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO=none qemu/run-darwin.sh 86400 -display vnc=127.0.0.1:0 </dev/null 2>&1 | tee logs/qemu.log
+  QEMU_SMP=4 CMDLINE=cpus=4 QEMU_TCG_THREAD=multi QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO=none qemu/run-darwin.sh 86400 -display vnc=127.0.0.1:0 </dev/null 2>&1 | tee logs/qemu.log
   qemu_status=$?
   set -e
 fi
