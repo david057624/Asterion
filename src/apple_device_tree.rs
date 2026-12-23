@@ -154,32 +154,24 @@ fn walk(node: &Node, path: &str, output: &mut Vec<HardwareNode>) -> Result<()> {
         _ => Vec::new(),
     };
     let ranges = match node.properties.get("ranges") {
-        Some(value) => decode_ranges(value).with_context(|| format!("Invalid ranges property at {path}"))?,
-        None => Vec::new(),
+        Some(value) if value.len() % 8 == 0 => decode_ranges(value).unwrap_or_default(),
+        _ => Vec::new(),
     };
     let interrupts = match node.properties.get("interrupts") {
-        Some(value) => decode_u32_list(value).with_context(|| format!("Invalid interrupts property at {path}"))?,
-        None => Vec::new(),
+        Some(value) if value.len() % 4 == 0 => decode_u32_list(value).unwrap_or_default(),
+        _ => Vec::new(),
     };
-    let interrupt_parent = node.properties.get("interrupt-parent")
-        .map(|v| decode_single_u32(v, "interrupt-parent")).transpose()?;
-    let phandle = node.properties.get("phandle")
-        .or_else(|| node.properties.get("AAPL,phandle"))
-        .map(|v| decode_single_u32(v, "phandle")).transpose()?;
-    let cpu_id = node.properties.get("cpu-id")
-        .map(|v| decode_single_u32(v, "cpu-id")).transpose()?;
-    let cluster_id = node.properties.get("cluster-id")
-        .map(|v| decode_single_u32(v, "cluster-id")).transpose()?;
-    let cluster_core_id = node.properties.get("cluster-core-id")
-        .map(|v| decode_single_u32(v, "cluster-core-id")).transpose()?;
+    let interrupt_parent = property_u32(&node.properties, "interrupt-parent");
+    let phandle = property_u32(&node.properties, "phandle")
+        .or_else(|| property_u32(&node.properties, "AAPL,phandle"));
+    let cpu_id = property_u32(&node.properties, "cpu-id");
+    let cluster_id = property_u32(&node.properties, "cluster-id");
+    let cluster_core_id = property_u32(&node.properties, "cluster-core-id");
     let cluster_type = node.properties.get("cluster-type").and_then(|v| decode_string(v));
     let cpu_state = node.properties.get("state").and_then(|v| decode_string(v));
-    let main_cpus = node.properties.get("#main-cpus")
-        .map(|v| decode_single_u32(v, "#main-cpus")).transpose()?;
-    let interrupt_cells = node.properties.get("#interrupt-cells")
-        .map(|v| decode_single_u32(v, "#interrupt-cells")).transpose()?;
-    let aic_version = node.properties.get("aic-version")
-        .map(|v| decode_single_u32(v, "aic-version")).transpose()?;
+    let main_cpus = property_u32(&node.properties, "#main-cpus");
+    let interrupt_cells = property_u32(&node.properties, "#interrupt-cells");
+    let aic_version = property_u32(&node.properties, "aic-version");
     let ipid_mask_bytes = node.properties.get("ipid-mask").map(Vec::len);
     let target_destinations_hex = node.properties.get("target-destinations").map(|v| encode_hex(v));
     let raw_properties_hex = node.properties.iter()
@@ -255,9 +247,14 @@ fn decode_ranges(value: &[u8]) -> Result<Vec<u64>> {
     Ok(value.chunks_exact(8).map(|chunk| u64::from_le_bytes(chunk.try_into().expect("eight-byte chunk"))).collect())
 }
 
-fn decode_single_u32(value: &[u8], property: &str) -> Result<u32> {
-    ensure!(value.len() == 4, "{property} must contain exactly one 32-bit value");
-    Ok(u32::from_le_bytes(value.try_into()?))
+fn property_u32(properties: &BTreeMap<String, Vec<u8>>, name: &str) -> Option<u32> {
+    let value = properties.get(name)?;
+    if value.len() != 4 {
+        // Apple reuses some property names for packed tuples. Preserve those
+        // payloads in raw_properties_hex rather than failing the whole tree.
+        return None;
+    }
+    Some(u32::from_le_bytes(value.as_slice().try_into().ok()?))
 }
 
 fn decode_u32_list(value: &[u8]) -> Result<Vec<u32>> {
