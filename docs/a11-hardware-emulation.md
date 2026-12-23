@@ -59,13 +59,13 @@ Asterion now has a read-only inspector for Apple's flattened device-tree seriali
 cargo run --manifest-path tools/a11-dtb-inspect/Cargo.toml --release --bin a11-dtb-inspect -- /path/to/DeviceTree.d22ap.bin > a11-device-tree.json
 ```
 
-The inspector handles Apple's native little-endian recursive format (32-byte property names, length/value pairs and child nodes), as well as standard FDT/DTB. It reports:
+The inspector handles Apple's native little-endian recursive format (32-byte property names, length/value pairs and child nodes), as well as standard FDT/DTB. It preserves raw `reg` payloads for CPU IDs, memory descriptors and non-MMIO properties, while only interpreting 16-byte multiples as the u64 base/size pairs consumed by the D22 machine. It reports:
 - root model and compatible strings;
 - node paths and compatible identifiers;
 - MMIO `reg` base/size tuples using parent address/size-cell values;
 - raw `ranges`, interrupt cells, status, interrupt-parent and phandle values.
 
-Synthetic tests cover nested Apple nodes, D22-style 64-bit ranges/registers and malformed/truncated input. The CI boot pipeline extracts and decompresses the actual D22 tree from the iOS 16.5 IPSW and emits `a11-device-tree.json` as a build artifact. The actual inventory still needs CI verification before using it as the board specification. Apple AIC-specific interrupt decoding is not implemented yet.
+Synthetic tests cover nested Apple nodes, D22-style 64-bit ranges/registers, 32-bit CPU `reg` values and malformed/truncated input. A first CI boot artifact confirmed the real tree contains mixed `reg` layouts; the initial parser rejected the memory node, and the parser has since been corrected to retain those properties. A successful fresh CI inventory is still required before using it as the board specification. Apple AIC-specific interrupt decoding is not implemented yet.
 
 ## Architecture
 
