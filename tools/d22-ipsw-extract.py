@@ -32,6 +32,18 @@ COMPONENTS = {
     "Cryptex1,SystemTrustCache": "cryptex-system-trustcache",
 }
 
+OUTPUT_SUFFIXES = {
+    "restore-ramdisk": ".dmg",
+    "static-trustcache": ".trustcache",
+    "restore-trustcache": ".trustcache",
+    "cryptex-app-trustcache": ".trustcache",
+    "cryptex-system-trustcache": ".trustcache",
+}
+
+
+def output_filename(label: str) -> str:
+    return f"{label}{OUTPUT_SUFFIXES.get(label, '.im4p')}"
+
 
 def safe_member_path(value: str) -> str:
     path = PurePosixPath(value)
@@ -180,7 +192,7 @@ def main() -> int:
                 target_context = None
                 if not args.list:
                     args.output.mkdir(parents=True, exist_ok=True)
-                    destination = args.output / f"{label}.img4"
+                    destination = args.output / output_filename(label)
                     target_context = destination.open("wb")
                 try:
                     with archive.open(member) as source:
