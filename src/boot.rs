@@ -272,6 +272,8 @@ REMOTE_PID=$!
 trap 'kill "$REMOTE_PID" 2>/dev/null || true' EXIT
 sleep 1
 echo "Phone control gateway started on port 6080 (VNC stays on localhost)."
+echo "On your phone, open: http://<PC-LAN-IP>:6080/vnc.html?autoconnect=true&resize=scale"
+echo "For WSL2 NAT, follow the one-time Windows port-forwarding steps in the Asterion README."
 if env | grep -Eq '^(WAYLAND_DISPLAY|DISPLAY)='; then
   echo "Using WSLg plus a loopback VNC mirror for phone control."
   set +e
