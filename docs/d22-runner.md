@@ -54,3 +54,28 @@ firmware, decrypt IMG4/IM4P payloads, or create a device-specific NVRAM proxy.
 A successful extraction is therefore only the firmware-preparation stage;
 the extracted kernelcache may still need legitimate decryption before it can
 be passed to `qemu/run-d22.sh`.
+
+
+## Unwrapping IM4P payloads and decoding the device tree
+
+The extractor writes each selected IPSW component as an IM4P container. Use
+Asterion's read-only unwrapping tool to extract the OCTET STRING payload without
+changing or decrypting it:
+
+```sh
+python3 tools/d22-img4-extract.py d22-firmware/devicetree.img4
+```
+
+For the D22 device tree, the payload begins with the LZFSE stream signature
+`bvx2`. To decode it, install the optional Python decoder and run:
+
+```sh
+python3 -m pip install lzfse
+python3 tools/d22-img4-extract.py d22-firmware/devicetree.img4 --lzfse
+```
+
+This produces `devicetree.img4.decoded`, which can then be passed to the
+existing device-tree inspector. The same unwrapping command can inspect other
+IM4P payloads, but `--lzfse` should only be used when the payload has a
+recognised LZFSE stream signature. This operation does not decrypt encrypted
+firmware, personalize it, or validate its Apple signature.
