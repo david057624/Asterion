@@ -540,7 +540,7 @@ fi
 # configurable firmware inputs. This is a registration/configuration smoke
 # test only; without real D22 firmware it is not an iOS boot test.
 "$QEMU" -M d22-idevice,help > "$LOG_DIR/d22-machine-properties.txt" 2>&1
-for property in kernel dtb initrd append usb graphics; do
+for property in kernelcache devicetree ramdisk trustcache nvram bootargs ram-size ramfb; do
     if ! grep -Fq "$property" "$LOG_DIR/d22-machine-properties.txt"; then
         echo "D22 machine property is missing: $property" >&2
         cat "$LOG_DIR/d22-machine-properties.txt" >&2
@@ -579,7 +579,18 @@ for cpu in apple-mistral apple-monsoon; do
     fi
 done
 
-echo "Verified D22 machine, Apple AIC/S5L UART/PMGR/watchdog devices, and Mistral/Monsoon CPU startup."
+echo "Verified D22 machine properties, Apple AIC/S5L UART/PMGR/watchdog devices, and Mistral/Monsoon CPU startup."
+cat > "$LOG_DIR/BOOT-STATUS.txt" <<'EOF'
+D22 runtime boot status: NOT ATTEMPTED.
+
+This job currently builds and instantiates the D22 machine class only.
+The D22 machine requires a decrypted/extracted XNU kernelcache, decoded
+D22 device tree, ramdisk, trustcache and NVRAM proxy. Its current display
+callback is an empty stub, so QEMU has no guest framebuffer to capture.
+A screenshot from this build would therefore be blank and would not prove
+that iOS booted. A real D22 screenshot requires completing the display
+device and connecting the firmware extraction/boot pipeline first.
+EOF
 
 # Preserve the tested binary in the workflow artifact for later WSL integration.
 mkdir -p "$LOG_DIR/bin"
