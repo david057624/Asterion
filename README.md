@@ -72,7 +72,7 @@ A separate A11 hardware-emulation effort is planned for the iPhone X / iOS 16.5 
 
 ## A11 device-tree inspection (developer tool)
 
-Asterion includes a read-only inspector for the iPhone X device tree. HakiOS extracts `DeviceTree.d22ap.im4p` from the iOS 16.5 IPSW. The IM4P payload is LZFSE-compressed, so decode it before inspecting:
+Asterion includes a read-only inspector for the iPhone X device tree. HakiOS extracts `DeviceTree.d22ap.im4p` from the iOS 16.5 IPSW. The IM4P payload is LZFSE-compressed and contains Apple's own flattened device-tree format (not a standard FDT/DTB), so decode it before inspecting:
 
 ```sh
 # Run from the pinned HakiOS checkout after sysimage/unpack.sh.
@@ -90,7 +90,7 @@ fi
 cargo run --manifest-path tools/a11-dtb-inspect/Cargo.toml --release --bin a11-dtb-inspect -- /tmp/device-tree.d22ap.dtb > a11-device-tree.json
 ```
 
-The report lists the board identity, compatible device identifiers, MMIO register regions and raw interrupt cells. It does not emulate those devices or decrypt firmware. Interrupt-controller-specific decoding is not yet implemented. The CI boot job now performs this extraction and attaches `a11-device-tree.json` to its logs artifact, so the hardware inventory can be reviewed against the actual D22 image.
+The inspector understands Apple's serialized device-tree format and standard FDT/DTB. The report lists the board identity, compatible device identifiers, MMIO register regions, raw ranges and interrupt cells. It does not emulate those devices or decrypt firmware. Apple interrupt-controller-specific decoding is not yet implemented. The CI boot job now performs this extraction and attaches `a11-device-tree.json` to its logs artifact, so the hardware inventory can be reviewed against the actual D22 image.
 
 ## Signing and jailbreak tools
 
