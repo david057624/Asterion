@@ -29,11 +29,31 @@ git -C "$SOURCE_DIR" submodule status > "$LOG_DIR/submodules-before.txt"
 # Apply Asterion's GPL-3.0-or-later AIC v1 implementation only to the
 # disposable upstream source checkout used by this build. The main Asterion
 # repository keeps the replacement as a patch file, not a bundled QEMU fork.
-install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-aic-v1.c" \
+install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-aic-v2.c" \
     "$SOURCE_DIR/hw/arm/apple-aic.c"
-install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-aic-v1.h" \
+install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-aic-v2.h" \
     "$SOURCE_DIR/include/hw/arm/apple-aic.h"
-echo "Applied Asterion Apple AIC v1 patch." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
+python3 - "$SOURCE_DIR/hw/arm/t8015-idevice.c" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+old = """    memory_region_add_subregion_overlap(
+        get_system_memory(), aic->mapping_base, aic->chip.iomem, 0);
+"""
+new = old + """    memory_region_add_subregion_overlap(
+        get_system_memory(), aic->event_mapping_base,
+        aic->chip.event_iomem, 0);
+"""
+if old not in source:
+    raise SystemExit("Could not locate the D22 AIC core-window mapping")
+if "aic->event_mapping_base" not in source:
+    source = source.replace(old, new, 1)
+path.write_text(source)
+PY
+echo "Applied Asterion Apple AIC v2 core/event-window patch." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
 # The fork includes a reference to a display header missing from this revision.
 # The display callback is an empty placeholder and the source is not built by meson.
