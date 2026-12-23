@@ -338,6 +338,14 @@ for device in apple.aic apple.s5l-uart apple.t8015-pmgr; do
     fi
 done
 
-echo "Verified D22 machine and Apple AIC, S5L UART and T8015 PMGR device registration."
+"$QEMU" -cpu help | tee "$LOG_DIR/cpus.txt"
+for cpu in apple-mistral apple-monsoon; do
+    if ! grep -Fq "$cpu" "$LOG_DIR/cpus.txt"; then
+        echo "The built QEMU binary did not register required Apple CPU profile: $cpu" >&2
+        exit 1
+    fi
+done
+
+echo "Verified D22 machine, Apple AIC/S5L UART/PMGR devices, and Mistral/Monsoon CPU profiles."
 echo "D22_QEMU_BUILD_SUCCESS"
 echo "Binary: $QEMU"
