@@ -177,16 +177,14 @@ static uint64_t apple_aic_read(void *opaque, hwaddr offset, unsigned size)
         return aic->sw_pending[word];
     }
     if (offset >= AIC_SW_CLR && offset < AIC_MASK_SET) {
-        word = (offset - AIC_SW_CLR) / 4;
-        return ~aic->sw_pending[word];
+        return 0; /* write-one-to-clear register */
     }
     if (offset >= AIC_MASK_SET && offset < AIC_MASK_CLR) {
         word = (offset - AIC_MASK_SET) / 4;
         return aic->mask[word];
     }
     if (offset >= AIC_MASK_CLR && offset < AIC_HW_STATE) {
-        word = (offset - AIC_MASK_CLR) / 4;
-        return ~aic->mask[word];
+        return 0; /* write-one-to-clear register */
     }
     if (offset >= AIC_HW_STATE && offset < AIC_LAYOUT_END) {
         word = (offset - AIC_HW_STATE) / 4;
@@ -277,8 +275,10 @@ static void apple_aic_write(void *opaque, hwaddr offset,
     }
 
     if (offset >= AIC_TARGET_CPU && offset < AIC_SW_SET) {
+        uint32_t valid_cpu_mask = aic->cpus_cnt == 32
+            ? UINT32_MAX : ((1u << aic->cpus_cnt) - 1u);
         index = (offset - AIC_TARGET_CPU) / 4;
-        aic->target_cpu[index] = value & ((1u << MIN(aic->cpus_cnt, 31u)) - 1u);
+        aic->target_cpu[index] = value & valid_cpu_mask;
         if (aic->target_cpu[index] == 0) {
             aic->target_cpu[index] = 1;
         }
