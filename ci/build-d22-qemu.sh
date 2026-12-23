@@ -510,7 +510,6 @@ xnu_path, machine_path = map(Path, sys.argv[1:3])
 xnu = xnu_path.read_text()
 xnu = xnu.replace("    gchar *macho_hdr = data;\n", "    gchar *macho_hdr = NULL;\n    gsize macho_offset;\n", 1)
 old = """    g_file_get_contents(info->kernel_filename, &data, &len, NULL);
-    gchar *macho_hdr = data;
     if(len <= 0) { exit(0); }
     while (*(uint32_t *)data != 0xFEEDFACF) {
         data += 0x4;
