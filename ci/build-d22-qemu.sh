@@ -194,6 +194,15 @@ static void aarch64_apple_ipi_status_write(CPUARMState *env,
     }
 }
 
+static uint64_t aarch64_apple_ipi_global_read(CPUARMState *env,
+                                                  const ARMCPRegInfo *ri)
+{
+    /* RR_GLOBAL is a write-only request register on A11. */
+    (void)env;
+    (void)ri;
+    return 0;
+}
+
 static void aarch64_apple_ipi_global_write(CPUARMState *env,
                                            const ARMCPRegInfo *ri,
                                            uint64_t value)
@@ -225,6 +234,7 @@ static const ARMCPRegInfo apple_a11_cp_reginfo[] = {
     { .name = "SYS_APL_IPI_RR_GLOBAL_EL1", .state = ARM_CP_STATE_AA64,
       .opc0 = 3, .opc1 = 5, .crn = 15, .crm = 0, .opc2 = 1,
       .access = PL1_RW, .type = ARM_CP_NO_RAW,
+      .readfn = aarch64_apple_ipi_global_read,
       .writefn = aarch64_apple_ipi_global_write },
     { .name = "SYS_APL_IPI_SR_EL1", .state = ARM_CP_STATE_AA64,
       .opc0 = 3, .opc1 = 5, .crn = 15, .crm = 1, .opc2 = 1,
