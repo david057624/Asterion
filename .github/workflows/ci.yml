@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       boot: ${{ steps.filter.outputs.boot }}
+      d22: ${{ steps.filter.outputs.d22 }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -30,6 +31,12 @@ jobs:
               - 'tools/a11-dtb-inspect/**'
               - 'src/bin/**'
               - 'ci/boot-smoke.sh'
+              - '.github/workflows/ci.yml'
+            d22:
+              - 'src/apple_device_tree.rs'
+              - 'tools/a11-dtb-inspect/**'
+              - 'ci/build-d22-qemu.sh'
+              - 'docs/a11-hardware-emulation.md'
               - '.github/workflows/ci.yml'
 
   check-windows:
@@ -64,6 +71,36 @@ jobs:
             installer/Output/Asterion-Setup-x64.exe
           if-no-files-found: error
           retention-days: 14
+
+  d22-qemu-baseline:
+    name: Build D22 iPhone X QEMU baseline
+    needs: detect-changes
+    if: needs.detect-changes.outputs.d22 == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out Asterion
+        uses: actions/checkout@v4
+
+      - name: Install QEMU build dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            build-essential pkg-config python3 python3-venv meson ninja-build \
+            libglib2.0-dev libpixman-1-dev libfdt-dev libaio-dev \
+            zlib1g-dev libbz2-dev liblzo2-dev libsnappy-dev libzstd-dev
+
+      - name: Build pinned D22 QEMU and verify machine registration
+        run: bash ci/build-d22-qemu.sh
+
+      - name: Upload D22 QEMU build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: asterion-d22-qemu-build
+          path: d22-qemu-logs/
+          if-no-files-found: warn
+          retention-days: 7
 
   qemu-ios-16-5:
     name: Build and boot iOS 16.5 in QEMU
