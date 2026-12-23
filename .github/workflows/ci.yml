@@ -101,7 +101,7 @@ jobs:
           name: asterion-d22-qemu-build
           path: d22-qemu-logs/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 30
 
   qemu-ios-16-5:
     name: Build and boot iOS 16.5 in QEMU
