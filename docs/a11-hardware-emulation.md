@@ -98,6 +98,16 @@ Asterion now installs a dedicated `apple.t8015-pmgr` QEMU device and maps both w
 
 
 
+
+### T8015 watchdog block
+
+The public T8015 device tree maps the Apple watchdog at SoC-relative `0x0352b0000`, size `0x4000`, and routes its WD0 bark interrupt to AIC source 172. The upstream Linux `apple-wdt` driver documents three watchdog channels, 24 MHz reference-clock counters, the WD0 bark interrupt and WD1/WD2 reset controls.
+
+Asterion now builds a dedicated `apple.t8015-wdt` device and maps it from the D22 device tree. It provides the WD0/WD1/WD2 counter, bite-time and control registers; schedules bark/bite deadlines against QEMU's virtual clock at 24 MHz; raises the WD0 bark IRQ with write-one-to-clear status; and requests a guest reset when an enabled bite deadline expires.
+
+**Known limitations:** WD0's recovery-mode reset destination is not modeled separately from a normal guest reset. Exact reset-domain sequencing, clock gating, watchdog migration state and behaviour under every firmware configuration remain unverified. Runtime testing with the iOS 16.5 kernel is required before marking this component complete.
+
+
 ### A11 CPU identity and topology profile
 
 The D22 build now registers `apple-mistral` and `apple-monsoon` CPU profile names. Their MIDR values use Apple's documented implementer/part-number encoding: Mistral part 9 and Monsoon part 8. The profiles also report the XNU `APPLEMONSOON` cache geometry: Mistral has 32 KiB data / 48 KiB instruction L1 and 1 MiB L2; Monsoon has 64 KiB data / 96 KiB instruction L1 and 8 MiB L2. All six CPU objects expose a 24 MHz `CNTFRQ_EL0` system-counter frequency, and the D22 XNU device-tree hand-off now publishes the same 24 MHz timebase instead of the fork's previous 2 MHz workaround. The D22 machine instantiates four Mistral identities and two Monsoon identities with the T8015 device-tree MPIDR affinities (`0x0`–`0x3`, `0x10004`, `0x10005`). The machine's default CPU count is six, and the AIC and virtual timer outputs are wired for all six CPU interfaces.
