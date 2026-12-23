@@ -36,6 +36,45 @@ install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-aic-v1.h" \
     "$SOURCE_DIR/include/hw/arm/apple-aic.h"
 echo "Applied Asterion Apple T8015 AIC v1 register/IRQ model." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
+# Install a dedicated Apple S5L UART rather than routing the T8015
+# apple,s5l-uart device-tree node through QEMU's Samsung Exynos UART model.
+install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-s5l-uart.c" \
+    "$SOURCE_DIR/hw/char/apple-s5l-uart.c"
+install -D -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-s5l-uart.h" \
+    "$SOURCE_DIR/include/hw/char/apple-s5l-uart.h"
+
+python3 - "$SOURCE_DIR/hw/char/meson.build" "$SOURCE_DIR/hw/arm/t8015-idevice.c" <<'PY'
+from pathlib import Path
+import sys
+
+meson_path = Path(sys.argv[1])
+meson = meson_path.read_text()
+source_line = "softmmu_ss.add(when: 'CONFIG_EXYNOS4', if_true: files('exynos4210_uart.c'))"
+apple_line = "softmmu_ss.add(files('apple-s5l-uart.c'))"
+if apple_line not in meson:
+    if source_line not in meson:
+        raise SystemExit("Could not locate the Exynos UART source registration")
+    meson = meson.replace(source_line, source_line + "\\n" + apple_line, 1)
+meson_path.write_text(meson)
+
+machine_path = Path(sys.argv[2])
+machine = machine_path.read_text()
+if '#include "hw/char/apple-s5l-uart.h"' not in machine:
+    machine = machine.replace(
+        '#include "hw/arm/exynos4210.h"',
+        '#include "hw/char/apple-s5l-uart.h"',
+        1,
+    )
+old_call = "exynos4210_uart_create(base, 256, 0, chr, qdev_get_gpio_in(DEVICE(m->peripherals.aic), int_v))"
+new_call = "apple_s5l_uart_create(base, chr, qdev_get_gpio_in(DEVICE(m->peripherals.aic), int_v))"
+if old_call in machine:
+    machine = machine.replace(old_call, new_call, 1)
+elif new_call not in machine:
+    raise SystemExit("Could not locate D22 UART instantiation for Apple S5L replacement")
+machine_path.write_text(machine)
+PY
+echo "Installed and wired the Apple S5L UART model." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
 # The fork includes a reference to a display header missing from this revision.
 # The display callback is an empty placeholder and the source is not built by meson.
 if [[ ! -f "$SOURCE_DIR/include/hw/display/d22-display.h" ]]; then
