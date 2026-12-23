@@ -2,32 +2,46 @@
 
 ## Current implementation
 
-- `devices`: initial target-device profile metadata.
-- `firmware`: IPSW archive opening and BuildManifest parsing.
-- `main`: desktop UI and application state.
-- `device_tree`: read-only flattened-device-tree parser used by the `a11-dtb-inspect` developer command.
+- `devices`: supported device-profile metadata.
+- `firmware`: IPSW archive inspection and BuildManifest parsing.
+- `main`: Windows desktop UI and instance orchestration.
+- `device_tree`: standard flattened device-tree (FDT/DTB) parser.
+- `apple_device_tree`: Apple-native flattened device-tree parser.
+- `a11-dtb-inspect`: developer CLI that reports the actual iPhone X board's device-tree nodes, registers, ranges and raw interrupts.
+- `boot`: launches the existing HakiOS guest on QEMU's generic ARM64 `virt` machine.
 
-The UI and firmware parser are not an emulation layer. The existing HakiOS guest executes on QEMU's generic ARM64 `virt` machine; it does not emulate an Apple A-series SoC.
+The current guest booting iOS does not mean Asterion emulates an iPhone. The `virt` machine provides generic QEMU devices rather than Apple's A11 platform.
 
-## Emulator boundaries
+## Candidate Apple hardware backend
 
-The Apple hardware backend must remain a separate component from the Windows UI and the known-working HakiOS guest.
+The closest discovered board-specific QEMU project is [KpwnZ/d22-qemu](https://github.com/KpwnZ/d22-qemu). It has a D22/D221 iPhone X machine and an XNU kernelcache loader, but source review found only a small subset of the platform is modeled. Its single Cortex-A57 CPU, mostly stubbed Apple AIC, empty display-update callback and direct kernel loading do not constitute a full A11/BootROM/SEP/DFU implementation.
 
-1. **Firmware inventory** — archive validation, manifest parsing, build identity enumeration and component extraction.
-2. **Device-tree inventory** — decode the target DTB and map each hardware node, register range and interrupt to a planned device model. The A11 inspection tool currently reports raw interrupt cells; interrupt-controller-specific decoding remains future work.
-3. **CPU execution** — ARM64 execution, A11 heterogeneous CPU topology, exceptions, timers and deterministic test harnesses.
-4. **Memory system** — address spaces, MMIO regions, RAM map and device memory.
-5. **Platform devices** — interrupt controller, power manager, clock/reset, storage, display, input, USB/DFU and other board-specific controllers.
-6. **Boot and security** — boot-stage hand-off, SEP interfaces and the boundary between accurate emulation and explicitly documented stubs.
-7. **Host integration** — Windows/WSL launch, windowing, rendering, input translation, logs and persistent virtual-device state.
+Asterion has an isolated CI build check pinned to commit `4d7ed4c98fd9f0ac8b28e02392fa21f0123d35e1`. This verifies whether the old D22 machine can still be built and registered by its QEMU build. It does not certify hardware accuracy or iOS boot support.
+
+[ChefKiss Inferno](https://github.com/ChefKissInc/Inferno) is a secondary reference for newer Apple-SoC QEMU work, but its documented target is the iPhone 11/T8030, not D22/T8015. Its devices must not be treated as interchangeable with A11 hardware.
+
+## Required emulator layers
+
+The full Apple-platform backend must be implemented and tested in a separate QEMU development tree:
+
+1. **Firmware inventory** — validate the user-supplied IPSW and identify the correct board-specific firmware components.
+2. **Device tree** — parse Apple's serialized tree and map all device nodes, register ranges, interrupts and power relationships.
+3. **CPU complex** — model A11's heterogeneous CPU clusters, reset behaviour, timers, exceptions and secondary CPU startup.
+4. **Memory and SoC fabric** — memory map, MMIO, DMA, interrupt routing, address translation and coherency.
+5. **Platform devices** — Apple interrupt controller, PMGR, clocks/resets, GPIO, UART, I2C/SPMI, watchdog and other boot-required hardware.
+6. **Boot and security** — boot-stage hand-off, relevant ROM behaviour, SEP interfaces and clearly isolated security stubs.
+7. **Storage and USB** — Apple storage controller and partition layout, USB device mode, DFU and host-visible recovery state.
+8. **Display and input** — display pipeline, framebuffer, touch controller and input routing.
+9. **Host integration** — WSL launch, rendering, input, snapshots, logs, and a clear backend selection per virtual device.
 
 ## Development strategy
 
-- Evaluate the existing ChefKiss Inferno QEMU fork as the likely base; its current public documentation targets the iPhone 11/T8030 board, so Asterion needs a separate T8015/D22 port.
-- Keep source revisions pinned and build the experimental emulator in a separate WSL workspace.
-- Preserve the existing QEMU `virt` path as a fallback and regression control.
-- Promote a hardware model only after it has register-level tests and evidence from the target device tree or other reliable reverse-engineering material.
+- Preserve HakiOS on generic QEMU `virt` as the working fallback and regression control.
+- Build the pinned D22 QEMU baseline in isolation; do not replace the installed QEMU or copy third-party source into Asterion before reviewing its per-file licence obligations.
+- Use the actual D22 iOS 16.5 device-tree inventory and boot logs to drive implementation. Do not guess register addresses or silently map unknown hardware to virtio.
+- Keep every device model behind tests for reset values, reads/writes, interrupts, timers, DMA and guest-visible behaviour.
+- Add the in-app Apple-hardware backend only after a repeatable kernel boot path exists.
 
 ## Constraints
 
-Modern iOS is tightly coupled to Apple silicon, secure boot, proprietary firmware and hardware-backed services. An IPSW alone does not provide a PC-compatible virtual machine. Achieving useful boot progress requires device-specific research and substantial compatibility work. The project must report unsupported functionality honestly rather than presenting a UI mock-up as a running iPhone.
+The iPhone's boot and runtime environment is strongly coupled to Apple silicon, proprietary firmware and hardware-backed services. A firmware archive is not itself a PC-compatible virtual machine. Full compatibility requires substantial reverse engineering and detailed device models. QEMU TCG will also remain slower than native hardware. Unsupported devices and security features must be reported accurately rather than presented as working.
