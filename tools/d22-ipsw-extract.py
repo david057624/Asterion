@@ -122,9 +122,13 @@ def main() -> int:
                         "path": member,
                         "digest": digest.hex() if isinstance(digest, bytes) else digest,
                         "digest_type": entry.get("DigestType"),
-                        "trusted": entry.get("Trusted"),
-                        "is_loaded_by_iboot": entry.get("IsLoadedByiBoot"),
+                        "hash_method": entry_info.get("HashMethod"),
+                        "trusted": entry.get("Trusted", entry_info.get("Trusted")),
+                        "is_loaded_by_iboot": entry.get(
+                            "IsLoadedByiBoot", entry_info.get("IsLoadedByiBoot")
+                        ),
                         "personalized": entry.get("Personalized"),
+                        "personalize_required": entry_info.get("Personalize"),
                         "info": {
                             name: value for name, value in entry_info.items()
                             if isinstance(value, (str, int, float, bool, type(None)))
