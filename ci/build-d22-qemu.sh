@@ -26,7 +26,7 @@ actual="$(git -C "$SOURCE_DIR" rev-parse HEAD)"
 test "$actual" = "$PINNED_COMMIT"
 git -C "$SOURCE_DIR" submodule status > "$LOG_DIR/submodules-before.txt"
 
-# Apply Asterion's GPL-3.0-or-later AIC v1 implementation only to the
+# Apply Asterion's GPL-3.0-or-later AIC v2 implementation only to the
 # disposable upstream source checkout used by this build. The main Asterion
 # repository keeps the replacement as a patch file, not a bundled QEMU fork.
 install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-aic-v2.c" \
