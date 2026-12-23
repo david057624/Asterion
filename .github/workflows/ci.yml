@@ -1,12 +1,33 @@
-name: Rust CI
+name: Asterion CI and iOS boot verification
 
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
 
 jobs:
+  detect-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      boot: ${{ steps.filter.outputs.boot }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            boot:
+              - 'src/boot.rs'
+              - 'src/firmware.rs'
+              - 'ci/boot-smoke.sh'
+              - '.github/workflows/ci.yml'
+
   check-windows:
     runs-on: windows-latest
     steps:
@@ -27,7 +48,7 @@ jobs:
         run: choco install innosetup --no-progress -y
       - name: Build Windows installer
         shell: powershell
-        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\Asterion.iss'
+        run: '& "C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe" installer\\Asterion.iss'
       - name: Upload Windows executable and installer
         uses: actions/upload-artifact@v4
         with:
@@ -37,3 +58,38 @@ jobs:
             installer/Output/Asterion-Setup-x64.exe
           if-no-files-found: error
           retention-days: 14
+
+  qemu-ios-16-5:
+    name: Build and boot iOS 16.5 in QEMU
+    needs: detect-changes
+    if: needs.detect-changes.outputs.boot == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    steps:
+      - name: Check out Asterion
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install HakiOS and QEMU dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \\
+            build-essential clang lld lz4 python3 git make \\
+            qemu-system-arm qemu-system-gui qemu-efi-aarch64 \\
+            python3-pil 7zip util-linux curl xz-utils
+
+      - name: Build and boot iOS 16.5
+        run: bash ci/boot-smoke.sh
+
+      - name: Upload boot logs and guest screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: asterion-ios-16.5-qemu-boot
+          path: boot-logs/
+          if-no-files-found: warn
+          retention-days: 7
