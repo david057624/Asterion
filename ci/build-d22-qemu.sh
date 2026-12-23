@@ -500,6 +500,107 @@ path.write_text(source)
 PY
 echo "Installed Apple MIDR CPU identities and six-core T8015 MPIDR topology (secondary CPUs parked)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
+# Harden the legacy direct-kernel loader: reject missing/truncated firmware
+# cleanly and bound the Mach-O header search to the supplied file.
+python3 - "$SOURCE_DIR/hw/arm/xnu.c" "$SOURCE_DIR/hw/arm/t8015-idevice.c" <<'PY'
+from pathlib import Path
+import sys
+
+xnu_path, machine_path = map(Path, sys.argv[1:3])
+xnu = xnu_path.read_text()
+xnu = xnu.replace("    gchar *macho_hdr = data;\n", "    gchar *macho_hdr = NULL;\n    gsize macho_offset;\n", 1)
+old = """    g_file_get_contents(info->kernel_filename, &data, &len, NULL);
+    gchar *macho_hdr = data;
+    if(len <= 0) { exit(0); }
+    while (*(uint32_t *)data != 0xFEEDFACF) {
+        data += 0x4;
+    }
+    ismacho = *(uint32_t *)data == 0xFEEDFACF;
+    if (!ismacho) {
+        fprintf(stderr, "[!] invalid file format\\n");
+        return -1;
+    }"""
+new = """    if (info->kernel_filename == NULL ||
+        !g_file_get_contents(info->kernel_filename, &data, &len, NULL) ||
+        len < sizeof(struct mach_header_64)) {
+        error_report("D22: kernelcache is missing, unreadable, or truncated");
+        g_free(data);
+        return -1;
+    }
+    macho_hdr = data;
+    for (macho_offset = 0;
+         macho_offset + sizeof(uint32_t) <= len;
+         macho_offset += sizeof(uint32_t)) {
+        uint32_t magic;
+        memcpy(&magic, data + macho_offset, sizeof(magic));
+        if (magic == 0xFEEDFACF) {
+            data += macho_offset;
+            ismacho = 1;
+            break;
+        }
+    }
+    if (!ismacho ||
+        (gsize)(data - macho_hdr) + sizeof(struct mach_header_64) > len) {
+        error_report("D22: no valid 64-bit Mach-O header in kernelcache");
+        g_free(macho_hdr);
+        return -1;
+    }"""
+if old in xnu:
+    xnu = xnu.replace(old, new, 1)
+elif new not in xnu:
+    raise SystemExit("Could not find the unbounded XNU Mach-O scan to harden")
+xnu_path.write_text(xnu)
+
+machine = machine_path.read_text()
+old_nvram = """    gchar *nvram_proxy_data = NULL;
+    gsize nvram_proxy_len = 0;
+    g_file_get_contents(s->nvram_fn, &nvram_proxy_data, &nvram_proxy_len, NULL);
+    assert(nvram_proxy_data != NULL);
+
+    gsize dt_len = 0;
+    gchar *dt_data = NULL;
+    g_file_get_contents(s->bootinfo.dtb_filename, &dt_data, &dt_len, NULL);
+    assert(dt_data != NULL);"""
+new_nvram = """    gchar *nvram_proxy_data = NULL;
+    gsize nvram_proxy_len = 0;
+    if (s->nvram_fn[0] == '\\0' ||
+        !g_file_get_contents(s->nvram_fn, &nvram_proxy_data,
+                             &nvram_proxy_len, NULL) ||
+        nvram_proxy_len < 8192) {
+        error_report("D22: NVRAM proxy must be readable and at least 8192 bytes");
+        g_free(nvram_proxy_data);
+        exit(1);
+    }
+
+    gsize dt_len = 0;
+    gchar *dt_data = NULL;
+    if (s->bootinfo.dtb_filename == NULL ||
+        !g_file_get_contents(s->bootinfo.dtb_filename, &dt_data,
+                             &dt_len, NULL) || dt_len == 0) {
+        error_report("D22: decoded device tree is missing or unreadable");
+        g_free(nvram_proxy_data);
+        g_free(dt_data);
+        exit(1);
+    }"""
+if old_nvram in machine:
+    machine = machine.replace(old_nvram, new_nvram, 1)
+elif new_nvram not in machine:
+    raise SystemExit("Could not locate D22 NVRAM/device-tree unchecked reads")
+call = "    xnu_init_memory(&s->bootinfo, s, devicetree, (const uint8_t *)nvram_proxy_data, &entry, as, sysmem, &s->pc_pa, &s->bootargs_pa);"
+guarded = """    if (xnu_init_memory(&s->bootinfo, s, devicetree,
+                        (const uint8_t *)nvram_proxy_data, &entry, as,
+                        sysmem, &s->pc_pa, &s->bootargs_pa) < 0) {
+        error_report("D22: XNU kernel loader rejected the supplied firmware");
+        exit(1);
+    }"""
+if call in machine:
+    machine = machine.replace(call, guarded, 1)
+elif guarded not in machine:
+    raise SystemExit("Could not guard the D22 XNU loader return status")
+machine_path.write_text(machine)
+PY
+echo "Hardened D22 kernelcache, device-tree and NVRAM input validation." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
 
 # The fork includes a reference to a display header missing from this revision.
 # The display callback is an empty placeholder and the source is not built by meson.
