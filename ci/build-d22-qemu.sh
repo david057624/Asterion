@@ -128,8 +128,54 @@ import sys
 cpu64_path, machine_header_path, machine_path = map(Path, sys.argv[1:4])
 
 cpu64 = cpu64_path.read_text()
+if '#include "hw/arm/apple-aic.h"' not in cpu64:
+    cpu64 = cpu64.replace(
+        '#include "hw/qdev-properties.h"',
+        '#include "hw/qdev-properties.h"\\n#include "hw/arm/apple-aic.h"',
+        1,
+    )
 marker = "static const ARMCPUInfo aarch64_cpus[] = {"
-profiles = """static void aarch64_apple_mistral_initfn(Object *obj)
+profiles = """static uint64_t aarch64_apple_ipi_status_read(CPUARMState *env,
+                                                   const ARMCPRegInfo *ri)
+{
+    (void)ri;
+    return apple_aic_fast_ipi_status(CPU(env_archcpu(env))->cpu_index);
+}
+
+static void aarch64_apple_ipi_status_write(CPUARMState *env,
+                                            const ARMCPRegInfo *ri,
+                                            uint64_t value)
+{
+    (void)ri;
+    if (value & 1) {
+        apple_aic_fast_ipi_clear(CPU(env_archcpu(env))->cpu_index);
+    }
+}
+
+static void aarch64_apple_ipi_global_write(CPUARMState *env,
+                                           const ARMCPRegInfo *ri,
+                                           uint64_t value)
+{
+    (void)env;
+    (void)ri;
+    apple_aic_fast_ipi_request(value);
+}
+
+static const ARMCPRegInfo apple_a11_cp_reginfo[] = {
+    /* A11 has the GLOBAL fast-IPI register; LOCAL is not implemented. */
+    { .name = "SYS_APL_IPI_RR_GLOBAL_EL1", .state = ARM_CP_STATE_AA64,
+      .opc0 = 3, .opc1 = 5, .crn = 15, .crm = 0, .opc2 = 1,
+      .access = PL1_RW, .type = ARM_CP_NO_RAW,
+      .writefn = aarch64_apple_ipi_global_write },
+    { .name = "SYS_APL_IPI_SR_EL1", .state = ARM_CP_STATE_AA64,
+      .opc0 = 3, .opc1 = 5, .crn = 15, .crm = 1, .opc2 = 1,
+      .access = PL1_RW, .type = ARM_CP_NO_RAW,
+      .readfn = aarch64_apple_ipi_status_read,
+      .writefn = aarch64_apple_ipi_status_write },
+    REGINFO_SENTINEL
+};
+
+static void aarch64_apple_mistral_initfn(Object *obj)
 {
     ARMCPU *cpu;
 
@@ -137,6 +183,7 @@ profiles = """static void aarch64_apple_mistral_initfn(Object *obj)
     cpu = ARM_CPU(obj);
     cpu->dtb_compatible = "apple,mistral";
     cpu->midr = 0x610f0990;
+    define_arm_cp_regs(cpu, apple_a11_cp_reginfo);
 }
 
 static void aarch64_apple_monsoon_initfn(Object *obj)
@@ -147,6 +194,7 @@ static void aarch64_apple_monsoon_initfn(Object *obj)
     cpu = ARM_CPU(obj);
     cpu->dtb_compatible = "apple,monsoon";
     cpu->midr = 0x610f0890;
+    define_arm_cp_regs(cpu, apple_a11_cp_reginfo);
 }
 
 """
