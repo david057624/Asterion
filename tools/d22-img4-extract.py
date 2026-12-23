@@ -50,11 +50,13 @@ def extract_payload(raw: bytes) -> tuple[str, str, bytes]:
     while cursor < len(sequence):
         field_tag, value, cursor = read_tlv(sequence, cursor)
         fields.append((field_tag, value))
-    if len(fields) < 4 or fields[0][0] != 0x16:
+    if not fields or fields[0][0] != 0x16:
         raise ValueError("not a recognised IM4P sequence")
     magic = fields[0][1].decode("ascii", "replace")
     if magic != "IM4P":
         raise ValueError(f"expected IM4P, found {magic!r}")
+    if len(fields) < 4:
+        raise ValueError("truncated IM4P sequence: missing type, description, or payload")
     if fields[1][0] != 0x16 or fields[2][0] != 0x16:
         raise ValueError("IM4P type and description must be IA5String values")
     fourcc = fields[1][1].decode("ascii", "replace")
