@@ -4,21 +4,21 @@ Asterion is an experimental iPhone firmware research and virtualization workspac
 
 ## Windows installer
 
-The GitHub Actions build produces \`Asterion-Setup-x64.exe\`. The installer:
-- Installs Asterion under \`C:\Program Files\Asterion\`.
+The GitHub Actions build produces `Asterion-Setup-x64.exe`. The installer:
+- Installs Asterion under `C:\Program Files\Asterion\`.
 - Adds an Asterion Start Menu shortcut and offers an optional desktop shortcut.
 - Offers WSL 2 and Ubuntu installation for the current experimental HakiOS boot path.
 - Configures WSL 2 memory, processor and swap limits based on the host PC while preserving unrelated `.wslconfig` settings.
 - Asterion installs its HakiOS/QEMU Linux dependencies automatically on the first iOS boot.
 - Offers to launch Asterion when setup finishes.
 
-Application data is stored separately under \`%LOCALAPPDATA%\Asterion\`. Updating or uninstalling the application does not remove saved instances or downloaded firmware.
+Application data is stored separately under `%LOCALAPPDATA%\Asterion\`. Updating or uninstalling the application does not remove saved instances or downloaded firmware.
 
 ## Instance storage
 
 Asterion creates no instance folders during initial application setup. A folder is created only when the user presses **Create instance**:
 
-\`\`\`text
+```text
 %LOCALAPPDATA%\Asterion\
   Firmware\                         shared IPSW download cache
   Instances\
@@ -28,9 +28,9 @@ Asterion creates no instance folders during initial application setup. A folder 
       System\                       generated APFS images and identity loader
       Logs\                         HakiOS and QEMU logs
       Tools\                        reserved for compatible tools
-\`\`\`
+```
 
-When possible, the instance firmware is hard-linked to the shared download cache to avoid duplicating a multi-gigabyte IPSW. If hard links are unavailable, Asterion copies the file. HakiOS's Linux build workspace is kept under the WSL user's \`~/.asterion/instances/<instance-id>\` directory so Linux build tools work on the WSL filesystem rather than slowly building on a Windows-mounted drive.
+When possible, the instance firmware is hard-linked to the shared download cache to avoid duplicating a multi-gigabyte IPSW. If hard links are unavailable, Asterion copies the file. HakiOS's Linux build workspace is kept under the WSL user's `~/.asterion/instances/<instance-id>` directory so Linux build tools work on the WSL filesystem rather than slowly building on a Windows-mounted drive.
 
 ## Firmware
 
@@ -41,8 +41,8 @@ Downloading and inspecting an IPSW does not mean Asterion can boot it. Unsupport
 ## Booting iOS 16.5
 
 The integrated HakiOS path currently targets:
-- Device: iPhone X (\`iPhone10,3\`)
-- Firmware: iOS 16.5, build \`20F66\`
+- Device: iPhone X (`iPhone10,3`)
+- Firmware: iOS 16.5, build `20F66`
 - Runtime: HakiOS on a generic ARM64 QEMU virtual machine through WSL 2
 
 Create an iPhone X instance, download iOS 16.5 build 20F66, create the instance, and press **Boot iOS**. Asterion validates the exact IPSW checksum and product identity, prepares the HakiOS system images and the per-instance EFI loader, then launches QEMU in a separate WSLg window. The first boot needs about 12 GiB free in the WSL Linux filesystem; subsequent starts reuse the extracted firmware, APFS images and loader instead of rebuilding them each time.
@@ -54,17 +54,21 @@ Asterion enables QEMU's virtual Ethernet connection. When WSLg's PulseAudio sock
 ### Controls
 
 - Hold and drag the mouse in the QEMU window to touch the iOS screen.
-- \`H\` sends the Home button.
-- \`L\` sends the Lock/Power button.
-- \`Up\` and \`Down\` change volume.
+- `H` sends the Home button.
+- `L` sends the Lock/Power button.
+- `Up` and `Down` change volume.
 
 ### What works, and what does not
 
 The pinned HakiOS QEMU profile documents a working display, mouse-as-touch input, keyboard buttons, virtual storage, virtio-net networking and virtio sound. Its QEMU device uses software rendering; it has no GPU acceleration.
 
-This is not a complete iPhone emulator. It does not emulate an Apple A-series SoC, Secure Enclave, cellular modem, camera, Bluetooth, Face ID, haptics or the full physical boot chain. Apple activation, Apple ID, iCloud and the App Store are not supported. The current QEMU profile also does not preserve \`/private/var\` across sessions, so guest settings and application data may reset when QEMU exits. In-app display integration is not implemented; iOS opens in a separate QEMU window.
+This is not a complete iPhone emulator. It does not emulate an Apple A-series SoC, Secure Enclave, cellular modem, camera, Bluetooth, Face ID, haptics or the full physical boot chain. Apple activation, Apple ID, iCloud and the App Store are not supported. The current QEMU profile also does not preserve `/private/var` across sessions, so guest settings and application data may reset when QEMU exits. In-app display integration is not implemented; iOS opens in a separate QEMU window.
 
 The GitHub Actions boot test has captured the iOS 16.5 Home Screen in QEMU. Interactive app coverage and long-session stability still need testing on end-user Windows/WSL2 installations.
+
+## Experimental iPhone X hardware emulation
+
+A separate A11 hardware-emulation effort is planned for the iPhone X / iOS 16.5 target. It requires a dedicated QEMU machine and verified boot, platform-device and USB/DFU models; the current generic `virt` guest cannot run physical-device jailbreaks. See [the A11 hardware-emulation plan](docs/a11-hardware-emulation.md) for scope, milestones and acceptance criteria. This is research work, not a claim that checkm8 or palera1n already works in Asterion.
 
 ## Signing and jailbreak tools
 
@@ -72,14 +76,14 @@ The Tools page distinguishes physical-device utilities from tools that can run i
 
 ## Updating
 
-Asterion checks the project's GitHub Releases for a newer \`Asterion-Setup-x64.exe\`. The updater downloads and launches the installer silently. The Inno Setup installer replaces application files under Program Files; instances, IPSWs and other app data remain under \`%LOCALAPPDATA%\Asterion\`.
+Asterion checks the project's GitHub Releases for a newer `Asterion-Setup-x64.exe`. The updater downloads and launches the installer silently. The Inno Setup installer replaces application files under Program Files; instances, IPSWs and other app data remain under `%LOCALAPPDATA%\Asterion\`.
 
-The updater requires a published GitHub Release with an asset named exactly \`Asterion-Setup-x64.exe\`. No release is published automatically by this change.
+The updater requires a published GitHub Release with an asset named exactly `Asterion-Setup-x64.exe`. No release is published automatically by this change.
 
 ## Build from source
 
-\`\`\`sh
+```sh
 cargo check --all-targets
 cargo test --all-targets
 cargo build --release
-\`\`\`
+```
