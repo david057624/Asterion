@@ -26,6 +26,13 @@ actual="$(git -C "$SOURCE_DIR" rev-parse HEAD)"
 test "$actual" = "$PINNED_COMMIT"
 git -C "$SOURCE_DIR" submodule status > "$LOG_DIR/submodules-before.txt"
 
+# The fork includes a reference to a display header missing from this revision.
+# The display callback is an empty placeholder and the source is not built by meson.
+if [[ ! -f "$SOURCE_DIR/include/hw/display/d22-display.h" ]]; then
+    sed -i '/#include "hw\/display\/d22-display.h"/d' "$SOURCE_DIR/hw/arm/t8015-idevice.c"
+    echo "Removed unused include for missing D22 display stub." | tee "$LOG_DIR/local-build-adjustments.txt"
+fi
+
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 
