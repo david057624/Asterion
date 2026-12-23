@@ -179,22 +179,6 @@ fn decode_ranges(value: &[u8]) -> Result<Vec<u64>> {
     Ok(value.chunks_exact(8).map(|chunk| u64::from_le_bytes(chunk.try_into().expect("eight-byte chunk"))).collect())
 }
 
-fn decode_cells(value: &[u8]) -> Result<u64> {
-    ensure!(value.len() <= 8 && value.len() % 4 == 0, "Cannot decode {} bytes as one or two cells", value.len());
-    let mut output = 0u64;
-    for (index, cell) in value.chunks_exact(4).enumerate() {
-        output |= (u32::from_le_bytes(cell.try_into()?) as u64) << (index * 32);
-    }
-    Ok(output)
-}
-
-fn decode_cell_count(node: &Node, property: &str, default: usize) -> Result<usize> {
-    let Some(value) = node.properties.get(property) else { return Ok(default); };
-    let count = decode_single_u32(value, property)? as usize;
-    ensure!(count <= 2, "Unsupported {property} value {count}; maximum is two cells");
-    Ok(count)
-}
-
 fn decode_single_u32(value: &[u8], property: &str) -> Result<u32> {
     ensure!(value.len() == 4, "{property} must contain exactly one 32-bit value");
     Ok(u32::from_le_bytes(value.try_into()?))
