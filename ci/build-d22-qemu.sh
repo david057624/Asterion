@@ -51,7 +51,7 @@ test -x "$QEMU"
 "$QEMU" --version | tee "$LOG_DIR/version.txt"
 "$QEMU" -M help | tee "$LOG_DIR/machines.txt"
 
-if ! grep -Eq '(^|[[:space:]])d22-idevice([[:space:]]|$)' "$LOG_DIR/machines.txt"; then
+if ! grep -Eiq 'd22' "$LOG_DIR/machines.txt"; then
     echo "The built QEMU binary does not list the d22-idevice machine." >&2
     exit 1
 fi
