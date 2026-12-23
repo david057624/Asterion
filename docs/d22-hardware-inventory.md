@@ -41,7 +41,7 @@ The `/device-tree/arm-io/aic` node reports:
 
 The D22 QEMU implementation derives a 384-interrupt capacity from the 48-byte `ipid-mask` property. The tree's full values must be used, not an assumed generic interrupt count.
 
-Asterion has staged an experimental GPL-3.0-or-later AIC v1 MMIO model under `patches/d22-qemu/`. It implements basic MMIO IRQ input, mask/pending/target state, event acknowledgement and limited IPI registers for the existing one-CPU D22 QEMU skeleton. It is not yet a six-CPU AIC implementation: Apple fast-IPI system registers, per-CPU event state, and real A11 interrupt routing are not implemented. A successful compile is not yet a claim of correct guest behaviour.
+Asterion now stages an experimental GPL-3.0-or-later AIC v2 model under `patches/d22-qemu/`. It models both D22 MMIO windows: the 0x8000-byte controller core at 0x32100000 and the 0x1000-byte event window at 0x32108000. It exposes the AIC v2 info/configuration registers, a 384-entry IRQ table, software-pending/mask banks, hardware input state and event acknowledgement. This is still a single-boot-CPU behavioural model: `IRQ_CFG` semantics are not implemented, per-CPU event routing and Apple fast-IPI system registers are missing, and only the existing machine's CPU0 FIQ output is connected. The event count/table sizing is derived from the D22 `ipid-mask` length; hardware INFO3 values still need validation against a real device. Compilation does not prove register-level accuracy.
 
 ## Power management and clocks
 
@@ -75,7 +75,7 @@ The current D22 QEMU baseline does not emulate this complete platform. A working
 ## Implementation order
 
 1. Build and verify the isolated D22 QEMU baseline.
-2. Complete the AIC v1 register model and tests, then implement six CPU contexts and Apple fast-IPI behaviour.
+2. Validate AIC v2 INFO3/layout values and register semantics; add MMIO/qtests, then implement six CPU contexts and Apple fast-IPI behaviour.
 3. Implement T8015 PMGR, clocks/resets and secondary CPU power-up.
 4. Model storage/ANS and the required DMA/address translation path for a stable XNU boot.
 5. Implement Apple USB device mode, OTG PHY, DFU and host transport.
