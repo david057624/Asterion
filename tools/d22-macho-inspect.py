@@ -79,7 +79,7 @@ def inspect_thin(data: bytes) -> dict:
         if cmd == LC_SEGMENT_64:
             if cmdsize < 72:
                 raise ValueError("truncated LC_SEGMENT_64")
-            raw_name = data[cursor + 8:cursor + 24].split(b"\\0", 1)[0]
+            raw_name = data[cursor + 8:cursor + 24].split(b"\0", 1)[0]
             name = raw_name.decode("ascii", "replace")
             vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<QQQQ", data, cursor + 24)
             segments.append({
@@ -116,8 +116,8 @@ def main() -> int:
         raw = args.input.read_bytes()
         report = {"input": str(args.input), "input_bytes": len(raw)}
         if len(raw) >= 4 and raw[:4] in (
-            b"\\xca\\xfe\\xba\\xbe", b"\\xca\\xfe\\xba\\xbf",
-            b"\\xbe\\xba\\xfe\\xca", b"\\xbf\\xba\\xfe\\xca",
+            b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf",
+            b"\xbe\xba\xfe\xca", b"\xbf\xba\xfe\xca",
         ):
             arches = parse_fat(raw)
             report["format"] = "universal/FAT Mach-O"
@@ -141,7 +141,7 @@ def main() -> int:
         rendered = json.dumps(report, indent=2)
         print(rendered)
         if args.json:
-            args.json.write_text(rendered + "\\n", encoding="utf-8")
+            args.json.write_text(rendered + "\n", encoding="utf-8")
         return 0
     except (OSError, ValueError, struct.error) as exc:
         print(f"D22 Mach-O inspection failed: {exc}", file=sys.stderr)
