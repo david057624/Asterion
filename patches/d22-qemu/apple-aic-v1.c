@@ -90,7 +90,7 @@ static void apple_aic_update(AppleAICState *aic)
     for (cpu = 0; cpu < aic->cpus_cnt; cpu++) {
         bool active = false;
 
-        bool fast_ipi_wakes = aic->fast_ipi_pending[cpu] &&
+        bool fast_ipi_wakes = aic->fast_ipi_event_pending[cpu] &&
             (!aic->fast_ipi_nowake[cpu] || !aic->cpus[cpu] ||
              !CPU(aic->cpus[cpu])->halted);
 
@@ -113,6 +113,16 @@ static void apple_aic_update(AppleAICState *aic)
 static uint32_t apple_aic_next_event(AppleAICState *aic, unsigned cpu)
 {
     unsigned irq;
+
+    /* Fast IPIs are reported through the AIC event register, while the
+     * pending-status system register remains set until the guest ACKs it.
+     */
+    if (aic->fast_ipi_event_pending[cpu]) {
+        aic->fast_ipi_event_pending[cpu] = 0;
+        apple_aic_update(aic);
+        return (AIC_EVENT_TYPE_IPI << AIC_EVENT_TYPE_SHIFT) |
+               AIC_EVENT_IPI_OTHER;
+    }
 
     /* IPI event reads are per-CPU and take priority over normal IRQs. */
     if (aic->ipi_pending[cpu] & ~aic->ipi_mask[cpu] & AIC_IPI_OTHER) {
@@ -239,6 +249,7 @@ static void apple_aic_reset_state(AppleAICState *aic)
     memset(aic->ipi_pending, 0, aic->cpus_cnt * sizeof(uint32_t));
     memset(aic->ipi_mask, 0xff, aic->cpus_cnt * sizeof(uint32_t));
     memset(aic->fast_ipi_pending, 0, aic->cpus_cnt * sizeof(uint32_t));
+    memset(aic->fast_ipi_event_pending, 0, aic->cpus_cnt * sizeof(uint8_t));
     memset(aic->fast_ipi_nowake, 0, aic->cpus_cnt * sizeof(bool));
     for (cpu = 0; cpu < aic->cpus_cnt; cpu++) {
         timer_del(aic->fast_ipi_timers[cpu]);
@@ -388,6 +399,7 @@ static void init_apple_aic(Object *opaque)
     aic->ipi_pending = g_new0(uint32_t, aic->cpus_cnt);
     aic->ipi_mask = g_new0(uint32_t, aic->cpus_cnt);
     aic->fast_ipi_pending = g_new0(uint32_t, aic->cpus_cnt);
+    aic->fast_ipi_event_pending = g_new0(uint8_t, aic->cpus_cnt);
     aic->cpu_mpidr = g_new0(uint64_t, aic->cpus_cnt);
     aic->cpus = g_new0(ARMCPU *, aic->cpus_cnt);
     aic->fast_ipi_timers = g_new0(QEMUTimer *, aic->cpus_cnt);
@@ -432,6 +444,7 @@ static void apple_aic_fast_ipi_timeout(void *opaque)
 
     if (cpu < aic->cpus_cnt) {
         aic->fast_ipi_pending[cpu] = 1;
+        aic->fast_ipi_event_pending[cpu] = 1;
         aic->fast_ipi_nowake[cpu] = false;
         apple_aic_update(aic);
     }
@@ -461,6 +474,7 @@ void apple_aic_fast_ipi_clear(unsigned cpu)
     }
     timer_del(t8015_aic->fast_ipi_timers[cpu]);
     t8015_aic->fast_ipi_pending[cpu] = 0;
+    t8015_aic->fast_ipi_event_pending[cpu] = 0;
     t8015_aic->fast_ipi_nowake[cpu] = false;
     apple_aic_update(t8015_aic);
 }
@@ -494,17 +508,20 @@ void apple_aic_fast_ipi_request(uint64_t request)
 
         timer_del(t8015_aic->fast_ipi_timers[cpu]);
         t8015_aic->fast_ipi_pending[cpu] = 0;
+        t8015_aic->fast_ipi_event_pending[cpu] = 0;
         t8015_aic->fast_ipi_nowake[cpu] = false;
 
         switch (request_type) {
         case 0: /* Immediate: deliver now and allow the target to wake. */
             t8015_aic->fast_ipi_pending[cpu] = 1;
+            t8015_aic->fast_ipi_event_pending[cpu] = 1;
             break;
         case 1: /* Retract: cancel any pending or scheduled request. */
             break;
         case 2: /* Deferred: countdown is expressed in 24 MHz REFCLK ticks. */
             if (t8015_ipi_countdown_ticks == 0) {
                 t8015_aic->fast_ipi_pending[cpu] = 1;
+                t8015_aic->fast_ipi_event_pending[cpu] = 1;
             } else {
                 delay_ns = ((uint64_t)t8015_ipi_countdown_ticks *
                             1000000000ULL + T8015_REFCLK_HZ - 1) /
@@ -515,6 +532,7 @@ void apple_aic_fast_ipi_request(uint64_t request)
             break;
         case 3: /* Nowake: do not assert FIQ while the target is halted. */
             t8015_aic->fast_ipi_pending[cpu] = 1;
+            t8015_aic->fast_ipi_event_pending[cpu] = 1;
             t8015_aic->fast_ipi_nowake[cpu] = true;
             break;
         default:
@@ -594,6 +612,7 @@ static void apple_aic_finalize(Object *obj)
     g_free(aic->fast_ipi_timers);
     g_free(aic->fast_ipi_timer_contexts);
     g_free(aic->fast_ipi_nowake);
+    g_free(aic->fast_ipi_event_pending);
     g_free(aic->fast_ipi_pending);
     g_free(aic->cpu_mpidr);
     g_free(aic->cpus);
