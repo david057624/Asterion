@@ -187,8 +187,6 @@ INSTANCE=$(wslpath -a "$INSTANCE_WIN")
 [ -f "$IPSW" ] || {{ echo "WSL cannot access the selected IPSW: $IPSW_WIN" >&2; exit 1; }}
 [ -d "$INSTANCE" ] || {{ echo "WSL cannot access the Asterion instance folder: $INSTANCE_WIN" >&2; exit 1; }}
 echo
-echo "Asterion: verifying the iOS 16.5 IPSW checksum..."
-echo "{}  $IPSW" | sha256sum --check -
 needs_unpack=0
 for marker in sysimage/.done-rootfs sysimage/.done-cryptex sysimage/.done-cryptex-app; do
   [ -f "$marker" ] || needs_unpack=1
@@ -198,6 +196,8 @@ for directory in sysimage/rootfs sysimage/cryptex sysimage/cryptex-app; do
   [ -d "$directory" ] || needs_unpack=1
 done
 if [ "$needs_unpack" -eq 1 ]; then
+  echo "Asterion: verifying the iOS 16.5 IPSW checksum (first extraction only)..."
+  echo "{}  $IPSW" | sha256sum --check -
   free_kb=$(df -Pk "$HOME" | awk 'NR == 2 {{print $4}}')
   if [ -z "$free_kb" ] || [ "$free_kb" -lt 12582912 ]; then
     echo "At least 12 GiB must be free in the WSL Linux filesystem for first-time extraction." >&2
