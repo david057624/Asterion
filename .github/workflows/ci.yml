@@ -39,6 +39,8 @@ jobs:
         run: cargo check --all-targets
       - name: Test
         run: cargo test --all-targets
+      - name: Test A11 device-tree inspector
+        run: cargo test --manifest-path tools/a11-dtb-inspect/Cargo.toml
       - name: Build Windows release
         run: cargo build --release
       - name: Download Microsoft Visual C++ runtime
@@ -70,6 +72,9 @@ jobs:
     steps:
       - name: Check out Asterion
         uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Free runner disk space
         run: |
