@@ -13,6 +13,7 @@
 #include "hw/arm/xnudt.h"
 #include "hw/sysbus.h"
 #include "qom/object.h"
+#include "qemu/timer.h"
 
 #define TYPE_APPLE_AIC "apple.aic"
 OBJECT_DECLARE_SIMPLE_TYPE(AppleAICState, APPLE_AIC)
@@ -41,6 +42,10 @@ typedef struct AppleAICState {
     uint32_t *ipi_mask;
     uint32_t *fast_ipi_pending;
     uint64_t *cpu_mpidr;
+    ARMCPU **cpus;
+    QEMUTimer **fast_ipi_timers;
+    void **fast_ipi_timer_contexts;
+    bool *fast_ipi_nowake;
 } AppleAICState;
 
 AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
@@ -48,6 +53,7 @@ AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
 void apple_aic_fast_ipi_request(uint64_t request);
 uint64_t apple_aic_fast_ipi_status(unsigned cpu);
 void apple_aic_fast_ipi_clear(unsigned cpu);
+void apple_aic_set_cpu(AppleAICState *aic, unsigned index, ARMCPU *cpu);
 uint64_t apple_aic_fast_ipi_countdown_read(void);
 void apple_aic_fast_ipi_countdown_write(uint64_t ticks);
 
