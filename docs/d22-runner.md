@@ -96,3 +96,24 @@ assuming that every IM4P component needs the same decryption treatment. The
 same unwrapping command can inspect other IM4P payloads, but `--lzfse`
 should only be used when the payload has a recognised LZFSE stream signature. This operation does not decrypt encrypted
 firmware, personalize it, or validate its Apple signature.
+
+## Inspecting and extracting the ARM64 kernelcache slice
+
+The decompressed iPhone X kernelcache is a universal/FAT Mach-O. Inspect its
+architecture table and validate the ARM64 Mach-O header and load commands:
+
+```sh
+python3 tools/d22-macho-inspect.py d22-firmware/kernelcache.im4p.decoded
+```
+
+Extract the ARM64 slice as a thin Mach-O for the D22 QEMU loader:
+
+```sh
+python3 tools/d22-macho-inspect.py d22-firmware/kernelcache.im4p.decoded \
+  --extract-arm64 d22-firmware/kernelcache.arm64
+file d22-firmware/kernelcache.arm64
+```
+
+The inspector checks FAT slice bounds, ARM64 CPU type, the 64-bit Mach-O
+header, and load-command bounds. It does not decrypt or modify the kernel.
+
