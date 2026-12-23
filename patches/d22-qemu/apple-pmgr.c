@@ -10,6 +10,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/module.h"
+#include "qemu/error-report.h"
 #include "qemu/bswap.h"
 #include "hw/sysbus.h"
 #include "hw/arm/xnu.h"
@@ -223,7 +224,6 @@ DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node)
     s->power_state_register = g_new0(bool, s->register_count);
     memory_region_set_size(&s->iomem, s->size);
     apple_pmgr_mark_power_domains(s, node);
-    memory_region_set_readonly(&s->iomem, false);
 
     bus = SYS_BUS_DEVICE(dev);
     sysbus_realize_and_unref(bus, &error_fatal);
