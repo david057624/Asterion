@@ -46,6 +46,38 @@ pub const CPU_CLUSTERS: [CpuCluster; 2] = [
     },
 ];
 
+/// Reference clock specified by the public T8015 device tree.
+pub const REFERENCE_CLOCK_HZ: u32 = 24_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MmioRegion {
+    pub name: &'static str,
+    pub base: u64,
+    pub size: u64,
+}
+
+/// T8015 MMIO ranges transcribed from the Linux T8015 device tree.
+///
+/// These are discovery data for the future QEMU machine. Listing a range here
+/// does not mean Asterion has implemented its registers or behaviour.
+pub const SOC_MMIO_REGIONS: [MmioRegion; 15] = [
+    MmioRegion { name: "I2C0", base: 0x22E2_00000, size: 0x1000 },
+    MmioRegion { name: "I2C1", base: 0x22E2_04000, size: 0x1000 },
+    MmioRegion { name: "I2C2", base: 0x22E2_08000, size: 0x1000 },
+    MmioRegion { name: "I2C3", base: 0x22E2_0C000, size: 0x1000 },
+    MmioRegion { name: "UART0", base: 0x22E6_00000, size: 0x4000 },
+    MmioRegion { name: "Apple Interrupt Controller", base: 0x2321_00000, size: 0x8000 },
+    MmioRegion { name: "Power Manager", base: 0x2320_00000, size: 0x8C000 },
+    MmioRegion { name: "AP GPIO / pinctrl", base: 0x2331_00000, size: 0x1000 },
+    MmioRegion { name: "AOP GPIO / pinctrl", base: 0x2340_F0000, size: 0x4000 },
+    MmioRegion { name: "SPMI", base: 0x2351_80700, size: 0x100 },
+    MmioRegion { name: "NUB GPIO / pinctrl", base: 0x2351_F0000, size: 0x4000 },
+    MmioRegion { name: "Mini power manager", base: 0x2352_00000, size: 0x84000 },
+    MmioRegion { name: "Watchdog", base: 0x2352_B0000, size: 0x4000 },
+    MmioRegion { name: "SART", base: 0x259C_50000, size: 0x10000 },
+    MmioRegion { name: "NVMe / ANS", base: 0x259C_C0000, size: 0x40000 },
+];
+
 /// Apple-platform components that need QEMU device models or verified boot
 /// behaviour before Asterion can claim it emulates an iPhone X.
 pub const REQUIRED_COMPONENTS: [&str; 15] = [
@@ -112,5 +144,23 @@ mod tests {
         assert!(!jailbreak_backend_ready());
         assert_eq!(implemented_component_count(), 0);
         assert_eq!(REQUIRED_COMPONENTS.len(), 15);
+    }
+
+    #[test]
+    fn t8015_mmio_inventory_has_no_overlapping_ranges() {
+        assert_eq!(REFERENCE_CLOCK_HZ, 24_000_000);
+        assert_eq!(SOC_MMIO_REGIONS.len(), 15);
+        for (index, left) in SOC_MMIO_REGIONS.iter().enumerate() {
+            let left_end = left.base + left.size;
+            for right in SOC_MMIO_REGIONS.iter().skip(index + 1) {
+                let right_end = right.base + right.size;
+                assert!(
+                    left_end <= right.base || right_end <= left.base,
+                    "overlapping T8015 ranges: {} and {}",
+                    left.name,
+                    right.name
+                );
+            }
+        }
     }
 }
