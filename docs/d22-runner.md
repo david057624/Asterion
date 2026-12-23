@@ -63,7 +63,7 @@ Asterion's read-only unwrapping tool to extract the OCTET STRING payload without
 changing or decrypting it:
 
 ```sh
-python3 tools/d22-img4-extract.py d22-firmware/devicetree.img4
+python3 tools/d22-img4-extract.py d22-firmware/devicetree.im4p
 ```
 
 For the D22 device tree, the payload begins with the LZFSE stream signature
@@ -71,22 +71,22 @@ For the D22 device tree, the payload begins with the LZFSE stream signature
 
 ```sh
 python3 -m pip install lzfse
-python3 tools/d22-img4-extract.py d22-firmware/devicetree.img4 --lzfse
-python3 tools/d22-img4-extract.py d22-firmware/kernelcache.img4 --lzfse
+python3 tools/d22-img4-extract.py d22-firmware/devicetree.im4p --lzfse
+python3 tools/d22-img4-extract.py d22-firmware/kernelcache.im4p --lzfse
 ```
 
 This produces `devicetree.img4.decoded` and `kernelcache.img4.decoded`.
 Pass the decoded device tree to the existing inspector:
 
 ```sh
-cargo run --manifest-path tools/a11-dtb-inspect/Cargo.toml --release --bin a11-dtb-inspect -- d22-firmware/devicetree.img4.decoded > d22-firmware/device-tree.json
+cargo run --manifest-path tools/a11-dtb-inspect/Cargo.toml --release --bin a11-dtb-inspect -- d22-firmware/devicetree.im4p.decoded > d22-firmware/device-tree.json
 ```
 
 Then inspect the decoded kernelcache header:
 
 ```sh
-file d22-firmware/kernelcache.img4.decoded
-xxd -l 16 d22-firmware/kernelcache.img4.decoded
+file d22-firmware/kernelcache.im4p.decoded
+xxd -l 16 d22-firmware/kernelcache.im4p.decoded
 ```
 
 If the kernelcache decodes to a valid 64-bit Mach-O, it may already be in
