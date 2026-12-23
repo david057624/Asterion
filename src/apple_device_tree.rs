@@ -35,6 +35,9 @@ pub struct HardwareNode {
     pub device_type: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub registers: Vec<RegisterRegion>,
+    /// Exact Apple reg payload, retained when its semantic layout is unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reg_raw_hex: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ranges: Vec<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -117,10 +120,15 @@ fn walk(node: &Node, path: &str, output: &mut Vec<HardwareNode>) -> Result<()> {
     let compatible = node.properties.get("compatible").map(|v| string_list(v)).unwrap_or_default();
     let status = node.properties.get("status").and_then(|v| decode_string(v));
     let device_type = node.properties.get("device_type").and_then(|v| decode_string(v));
+    let reg_raw_hex = node.properties.get("reg").map(|value| encode_hex(value));
+    // The D22 machine reads peripheral MMIO reg entries as little-endian
+    // u64 base/size pairs. Other nodes legitimately use 32-bit IDs or
+    // different payloads, so retain their raw bytes instead of rejecting
+    // the entire device tree or guessing their meaning.
     let registers = match node.properties.get("reg") {
-        Some(value) => decode_registers(value)
-            .with_context(|| format!("Invalid Apple reg property at {path}"))?,
-        None => Vec::new(),
+        Some(value) if value.len() >= 16 && value.len() % 16 == 0 =>
+            decode_registers(value).with_context(|| format!("Invalid Apple reg property at {path}"))?,
+        _ => Vec::new(),
     };
     let ranges = match node.properties.get("ranges") {
         Some(value) => decode_ranges(value).with_context(|| format!("Invalid ranges property at {path}"))?,
@@ -146,6 +154,7 @@ fn walk(node: &Node, path: &str, output: &mut Vec<HardwareNode>) -> Result<()> {
             status,
             device_type,
             registers,
+            reg_raw_hex,
             ranges,
             interrupts,
             interrupt_parent,
@@ -162,6 +171,16 @@ fn walk(node: &Node, path: &str, output: &mut Vec<HardwareNode>) -> Result<()> {
 
 // The D22 iPhone X machine reads Apple's reg property as consecutive
 // little-endian u64 base/size pairs (not standard FDT address/size cells).
+fn encode_hex(value: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(value.len() * 2);
+    for byte in value {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
+}
+
 fn decode_registers(value: &[u8]) -> Result<Vec<RegisterRegion>> {
     ensure!(value.len() % 16 == 0, "Apple reg property must contain 64-bit base/size pairs");
     let mut regions = Vec::new();
