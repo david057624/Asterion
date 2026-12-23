@@ -2,113 +2,158 @@
 
 ## Objective
 
-Develop an experimental QEMU machine for an iPhone X (iPhone10,3; Apple A11) that can eventually boot a compatible iOS 16.5 environment and expose enough of the device's boot and hardware interfaces for research into jailbreak compatibility.
+Develop an experimental QEMU machine for an iPhone X (iPhone10,3; Apple A11/T8015) that can boot a compatible iOS environment and expose the hardware interfaces needed for serious jailbreak-compatibility research.
 
-This is a separate emulator backend. The existing HakiOS-on-QEMU-virt boot path must remain available and unchanged as the known-working fallback.
+This is a separate emulator backend. The existing HakiOS-on-QEMU-virt boot path remains the known-working fallback and must not be overwritten.
 
-A successful iOS boot on a generic ARM64 machine is not evidence that an iPhone is being emulated. A jailbreak installer UI must not be enabled until the guest exposes and passes the hardware interfaces the jailbreak actually needs.
+A successful iOS boot on a generic ARM64 machine is not evidence that an iPhone is being emulated. A jailbreak installer must not be enabled until the guest exposes and passes the relevant hardware and boot tests.
 
-## Current baseline
+## What research has established
 
-Asterion currently launches the pinned HakiOS revision on QEMU's generic ARM64 `virt` machine. HakiOS describes its QEMU target as having no SoC and uses emulated devices such as virtio input, block storage, networking and sound. This is why the existing guest can reach SpringBoard but cannot be treated as an iPhone X.
+### Existing Apple SoC emulator to build on
 
-The HakiOS QEMU target is useful as a control experiment and as a source of reusable guest-side drivers. It is not an A11 hardware model.
+[ChefKiss Inferno](https://github.com/ChefKissInc/Inferno) is a QEMU fork with an Apple SoC machine, SEP-related components, Apple-specific storage and USB/restore plumbing. It is a much better technical starting point than writing a complete iPhone board from zero.
 
-## Target hardware and software
+Its publicly documented board is **iPhone 11 / n104ap / T8030 (A13)**, not the iPhone X / T8015. Its own issue/discussion history asked about support for older chips and did not provide an A11 machine at that point. A report from August 2026 shows an iOS 16.5.1 kernel progressing on the T8030 board, while USB/restore bring-up was still being debugged. Therefore:
+- use Inferno as the first QEMU codebase to evaluate and build;
+- do not select its T8030 machine for an iPhone X and call it A11;
+- port or implement a dedicated T8015 machine and board profile;
+- carry forward its SEP, NVMe and USB code only after checking what is T8030-specific;
+- review its GPL-3.0/AGPL-3.0 and inherited QEMU licensing before copying code or distributing emulator binaries.
+
+References:
+- Inferno source and licence: https://github.com/ChefKissInc/Inferno
+- Inferno moved its active development to https://git.chefkiss.dev/AppleHax/Inferno
+- iPhone 11/T8030 scope and restore layout: https://chronic8000.github.io/aqemu/docs/ios-apple-soc-guide.html
+- Inferno iOS 16.5.1 progress and remaining USB issue: https://github.com/ChefKissInc/Inferno/discussions/312
+- Discussion of adding older SoCs: https://github.com/ChefKissInc/Inferno/discussions/231
+
+### A11 hardware identity
+
+The target is Apple A11 / T8015 / board D22 (iPhone X). A11 has two performance cores and four efficiency cores; a single generic Cortex-A CPU is not a faithful CPU model. Linux Apple-platform work provides public D22/T8015 device-tree descriptions and a useful list of documented SoC blocks. These are reference material for addresses and topology, not proof that a Linux driver model will satisfy Apple's iOS drivers.
+
+Useful references:
+- A11/T8015 overview: https://theapplewiki.com/wiki/T8015
+- Linux Apple A11 device-tree patch, including D22/D221: https://lkml.iu.edu/2410.2/10136.html
+- A11 hardware-block support inventory: https://github.com/HoolockLinux/docs/blob/master/features/A11.md
+- D22 platform device identity: https://github.com/OrchardLinux/orchard
+
+### Why the current Asterion guest is not enough
+
+The existing guest is HakiOS on QEMU's generic ARM64 `virt` machine. Its virtual devices include virtio input, block, network and sound. Those are PC/emulator transports and do not reproduce Apple's SoC, BootROM, PMGR, USB controller, NVMe topology or Secure Enclave. The current path is useful as a control build and as a way to inspect iOS userspace, but it is not a jailbreak-capable iPhone model.
+
+## Target
 
 - Product: iPhone X, `iPhone10,3`
-- SoC: Apple A11 Bionic
+- Board: D22 / D22AP
+- SoC: Apple A11 / T8015
 - Initial OS target: iOS 16.5, build `20F66`
-- Initial jailbreak compatibility target: palera1n/checkm8 research on A11
-- Host: Windows x64, WSL2 Linux, QEMU
-- Existing fallback: HakiOS guest on generic QEMU `virt`
+- Initial jailbreak target: palera1n/checkm8 compatibility research on A11
+- Host: Windows x64, WSL2 Linux, QEMU TCG
+- Fallback: current HakiOS guest on QEMU `virt`
+
+## Work completed in Asterion
+
+### Device-tree inventory tool
+
+Asterion now has a read-only FDT parser and an inspection command:
+
+```sh
+cargo run --release --bin a11-dtb-inspect -- path/to/DeviceTree.d22ap.im4p > a11-device-tree.json
+```
+
+It finds an uncompressed flattened-device-tree payload inside an input file, checks the DTB header and structure boundaries, walks the nodes, and reports:
+- root model and compatible strings;
+- node paths and compatible identifiers;
+- MMIO base/size tuples decoded using parent address/size-cell counts;
+- raw interrupt cells, status, interrupt-parent and phandle values.
+
+This tool does not decrypt or decompress a firmware component, resolve interrupt-controller-specific encodings, or emulate any device. If an IPSW component is encrypted/compressed, it must first be decoded with a compatible firmware tool. The parser has synthetic tests for nested FDT data, 64-bit register ranges, interrupts and malformed headers. It still needs to be run against the actual D22 iOS 16.5 DeviceTree extracted from the user's IPSW.
 
 ## Proposed architecture
 
-The A11 work belongs in a dedicated QEMU machine implementation, not in a collection of UI toggles in the Rust frontend.
+The A11 work belongs in a dedicated QEMU machine implementation, not in UI toggles in the Rust frontend.
 
-Proposed layers:
+1. **QEMU base** — pin and build a compatible Inferno revision in a separate development workspace; keep it isolated from the current generic guest.
+2. **T8015 machine** — add a D22/T8015 machine and device-tree profile. Do not reuse the T8030 identifier or board name.
+3. **CPU topology** — model the two performance and four efficiency cores and the boot/secondary CPU start-up contract. Evaluate QEMU TCG CPU support; generic CPU naming is not enough.
+4. **Memory and interrupts** — use the real D22 device tree to establish RAM layout, MMIO ranges, interrupt routing and timers. Add tests for each implemented region.
+5. **Boot chain** — implement/document the boot-stage boundary and firmware hand-off. Do not claim immutable BootROM compatibility without evidence.
+6. **Platform controllers** — implement the minimum devices required by early boot, then expand from observed guest accesses. Every device model needs register provenance, reset values, side effects and tests.
+7. **Storage** — model the A11 device's expected storage controller and partition layout; do not silently substitute virtio if the iOS driver expects an Apple controller.
+8. **USB and DFU** — model the actual D22 USB device-mode controller and DFU state transitions. USB enumeration alone is not enough.
+9. **SEP and security** — investigate the A11 SEP/ROM/firmware contract. A behavioural stub may support limited experiments but must never be called a real Secure Enclave or equivalent security.
+10. **Host integration** — Asterion selects the backend per instance, captures serial/QEMU logs, and keeps the current `virt` backend selectable.
 
-1. **Machine and memory map** — a distinct machine type (working name `asterion-iphone-x`), RAM layout, boot entry, device tree, interrupt controller and timer topology.
-2. **CPU topology** — model the A11's heterogeneous CPU cluster and boot CPU behaviour. QEMU's available CPU models must be evaluated; naming a generic ARM CPU "A11" is not sufficient.
-3. **Boot ROM / boot stages** — define a documented, testable boot flow and the interfaces between early boot stages, iBoot-like firmware and the kernel. Do not claim BootROM compatibility without a verified implementation.
-4. **Platform controllers** — implement only peripherals required by the selected boot stage, then expand from observed guest accesses and device-tree requirements. Every register model needs provenance and tests.
-5. **Storage and firmware loading** — provide a reproducible virtual storage model and a clear boundary between user-supplied firmware and emulator-owned code.
-6. **USB and DFU** — model the USB controller and DFU transport needed for host-to-device recovery workflows. A USB device that merely prints "DFU" is not sufficient.
-7. **Secure hardware boundary** — investigate the Secure Enclave and security-controller interfaces separately. A behavioural stub may support limited boot experiments but must never be described as a real SEP or as equivalent security.
-8. **Host integration** — Asterion selects the machine backend per instance, captures serial/QEMU logs, preserves the current virt backend and reports unsupported hardware accurately.
+## Jailbreak-specific acceptance tests
 
-## Jailbreak-specific requirements
+For A11 checkm8/palera1n research, iOS reaching SpringBoard is only one milestone. The emulator must reproduce the relevant early-boot and USB DFU behaviour closely enough that exploit assumptions are actually exercised.
 
-For an A11 checkm8/palera1n research target, the critical question is not simply whether iOS boots. The emulator must reproduce the relevant early-boot and USB DFU behaviour closely enough that the exploit's assumptions are actually exercised.
+Required evidence:
+- D22 device identity and boot-mode transitions match the expected platform contract;
+- DFU USB enumeration, control requests and state transitions are tested byte-for-byte;
+- early-boot memory, register and control-flow assumptions are validated against known T8015 behaviour;
+- the altered boot hand-off can continue into the expected next stage;
+- the guest kernel and userspace boot after a modified boot chain;
+- repeated cold boots and recoveries are deterministic.
 
-The work must establish, with tests and logs:
+If the exploit relies on immutable silicon behaviour that cannot be reproduced accurately, the emulator may support a research-only simulated boot path but must not claim the real checkm8 exploit works.
 
-- the expected device identity and boot mode transitions;
-- USB enumeration and DFU request/response behaviour;
-- the BootROM/early-boot memory and control-flow assumptions used by the exploit;
-- hand-off into the next boot stage and recovery from failed attempts;
-- whether the guest kernel and userspace can boot after the modified boot chain.
+## Milestones
 
-If the required vulnerability depends on immutable silicon behaviour that cannot be reproduced faithfully, the emulator may support a research-only simulated boot path but must not claim that the real checkm8 exploit works.
+### M0 — Baseline and device-tree inventory
+- Preserve the existing iOS 16.5 HakiOS guest.
+- Record its QEMU command line, machine type, virtual devices, firmware inputs and boot logs.
+- Run `a11-dtb-inspect` on the real D22 DeviceTree and save the resulting inventory as a development artifact.
+- Build a dependency matrix mapping each D22 device-tree node to an implemented, partially implemented or missing QEMU model.
+- Review Inferno source, its build system, device models and licences.
 
-## Milestones and acceptance criteria
+**Done when:** the actual D22 MMIO/interrupt/device inventory and a reviewed porting matrix exist.
 
-### M0 — Baseline and interface inventory
-- Keep the existing iOS 16.5 HakiOS guest bootable.
-- Record the exact QEMU command line, machine type, devices, firmware inputs and device tree.
-- Inventory the A11/iPhone X boot stages and the interfaces each stage requires.
-- Separate confirmed facts from hypotheses; cite source or test evidence for register maps and behaviours.
+### M1 — Buildable experimental emulator
+- Pin a known Inferno source revision in an isolated workspace.
+- Build the Apple SoC emulator for Linux x86_64/WSL2.
+- Run its existing T8030 smoke test or a controlled test payload.
+- Keep all A11 changes in a distinct patch series.
 
-**Done when:** a reviewed hardware/boot dependency matrix exists and the current guest still boots unchanged.
+**Done when:** the known T8030 baseline builds and runs reproducibly on the Windows/WSL2 host.
 
-### M1 — Separate machine backend
-- Add a dedicated QEMU source/build integration path for the experimental iPhone X machine.
-- Start with the minimum machine skeleton and deterministic serial output.
-- Add automated smoke tests for reset, memory map, interrupt delivery and timer operation.
-- Keep the machine unavailable in the normal UI until the smoke tests pass.
+### M2 — T8015 machine skeleton
+- Add a new T8015/D22 machine type and machine-level tests.
+- Implement the verified memory map, interrupt controller and timer behaviour.
+- Add the A11 heterogeneous CPU topology.
+- Keep unsupported devices explicit and fail fast on unsupported boot paths.
 
-**Done when:** the custom machine starts reproducibly and passes its machine-level tests without affecting the generic `virt` backend.
+**Done when:** the A11 machine starts test payloads and passes reset, memory-map, interrupt, timer and SMP tests.
 
-### M2 — Early boot and device-tree bring-up
-- Implement the minimum boot ROM/firmware hand-off model supported by available evidence.
-- Generate or load a device tree describing only devices actually implemented.
-- Add platform peripherals incrementally, each with unit tests and guest-visible diagnostics.
+### M3 — Early boot and kernel
+- Implement the minimum T8015 platform controller models required by the boot stages.
+- Bring up the early boot chain, then XNU kernel, then userspace.
+- Compare guest device discovery against the actual D22 device tree and logs.
 
-**Done when:** a controlled test payload can boot through the documented stages and enumerate the implemented platform devices.
+**Done when:** iOS 16.5 reaches stable userspace on the T8015 machine without pretending that unimplemented hardware exists.
 
-### M3 — iOS kernel bring-up
-- Adapt the HakiOS guest configuration only where the A11 machine's real interfaces require it.
-- Bring up the kernel in stages; capture serial logs and compare expected device discovery.
-- Do not reuse virtio devices as silent substitutes for missing Apple hardware.
+### M4 — DFU and exploit compatibility
+- Implement and test the USB controller and DFU device-mode protocol.
+- Validate the relevant checkm8 assumptions with repeatable protocol and memory tests.
+- Do not equate a successful DFU handshake with a working exploit.
 
-**Done when:** the kernel reaches a stable userspace on the experimental machine, with unsupported components clearly listed.
-
-### M4 — DFU and exploit compatibility research
-- Implement and test USB/DFU state transitions.
-- Build a test harness for protocol and memory-behaviour checks.
-- Evaluate checkm8 compatibility against documented exploit assumptions.
-- Treat a successful protocol handshake as necessary but not sufficient evidence of exploit compatibility.
-
-**Done when:** independent tests demonstrate the required boot/DFU behaviours. Only then should Asterion expose an experimental jailbreak workflow.
+**Done when:** independent tests demonstrate the required early-boot/DFU behaviour and a checkm8 research attempt reaches the expected stages.
 
 ### M5 — Jailbreak and IPA workflows
-- Test the relevant jailbreak tooling against the experimental machine.
-- Add a guided install action only after the tool completes successfully and the resulting guest state persists.
-- Add IPA import only after a supported guest-side installation/signing mechanism is demonstrated.
-- Persist the guest data volume and keep per-instance backups before modifications.
+- Test the appropriate A11 jailbreak tooling against the emulated device.
+- Add an in-app jailbreak action only after the tool succeeds and state persists.
+- Add IPA import only after a guest-side install/signing path is demonstrated.
+- Persist guest user data and create restore points before jailbreak operations.
 
-**Done when:** a jailbreak can be repeated from a clean instance and a test IPA can be installed, launched and retained across a reboot.
+**Done when:** a clean instance can be jailbroken repeatedly, and a test IPA installs, launches and survives a reboot.
 
 ## Engineering constraints
 
-- This is a substantial QEMU systems project, mostly C device-model and machine work; the Rust Asterion app is orchestration and UI, not the hardware emulator.
-- QEMU TCG will remain slow. CPU translation speed is separate from hardware compatibility.
-- The A11's proprietary implementation details and undocumented peripherals require reverse engineering and careful evidence tracking.
-- The emulator must not include Apple's copyrighted firmware, keys, certificates or extracted device data. Users supply firmware they are entitled to use; check all upstream and third-party licences before redistributing binaries.
+- This is a substantial QEMU systems project, mainly C device-model and machine work. The Rust application handles orchestration and UI; it is not the hardware emulator.
+- QEMU TCG will be slow. CPU translation performance and Apple hardware compatibility are separate problems.
+- The A11's undocumented peripherals require reverse engineering and evidence tracking.
+- Do not include Apple's copyrighted firmware, keys, tickets, ROMs, certificates or extracted device data in source control or releases. Users supply firmware they are entitled to use.
+- Review upstream and third-party licences before copying, modifying or distributing emulator code or binaries. Inferno's licensing is not the same as Asterion's MIT licence.
 - Never label a stubbed SEP, BootROM, USB controller or device as hardware-accurate.
 - Do not replace or delete the existing working HakiOS instance data during development.
-
-## First implementation task
-
-Complete M0 before attempting a custom machine: pin the exact HakiOS QEMU configuration used by Asterion, extract the device-tree and boot-stage assumptions from the pinned source, and produce a dependency table for the iPhone X target. Then create the separate QEMU machine skeleton and its smoke tests. This avoids building a speculative device model against the wrong guest boot contract.
