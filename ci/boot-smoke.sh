@@ -36,12 +36,12 @@ python3 - <<'PY'
 from pathlib import Path
 p = Path("qemu/run.sh")
 s = p.read_text()
-old = "-accel tcg,tb-size=${QEMU_TB_MB:-384} \\"
-new = "-accel tcg,tb-size=${QEMU_TB_MB:-384},thread=${QEMU_TCG_THREAD:-multi} \\"
-if old in s:
+old = "-accel tcg,tb-size=${QEMU_TB_MB:-384}"
+new = old + ",thread=multi"
+if new not in s:
+    if old not in s:
+        raise SystemExit("Could not locate QEMU TCG accelerator option in " + str(p))
     s = s.replace(old, new, 1)
-elif new not in s:
-    raise SystemExit("Could not locate the expected QEMU TCG accelerator setting.")
 p.write_text(s)
 if new not in p.read_text():
     raise SystemExit("Multi-threaded TCG patch verification failed.")
