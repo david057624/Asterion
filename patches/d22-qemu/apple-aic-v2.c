@@ -2,12 +2,11 @@
 /*
  * Apple AIC v2 behavioural model for the D22 iPhone X QEMU machine.
  *
- * The D22 QEMU machine skeleton is derived from KpwnZ/d22-qemu.
+ * D22 QEMU machine skeleton is derived from KpwnZ/d22-qemu.
  * Copyright (C) 2024 Xiao
  *
- * This file is distributed under the GNU General Public License version 3
- * or (at your option) any later version. It is an experimental model, not
- * a claim of cycle-accurate A11 interrupt-controller emulation.
+ * Experimental single-boot-CPU model. Per-CPU event pages, six-core
+ * fast-IPI system registers and full IRQ_CFG semantics remain unimplemented.
  */
 
 #include "qemu/osdep.h"
@@ -18,28 +17,23 @@
 #include "hw/irq.h"
 #include "hw/arm/apple-aic.h"
 
-#define AIC_VERSION              0x0000
-#define AIC_INFO1                0x0004
-#define AIC_INFO3                0x000c
+#define AIC2_VERSION             0x0000
+#define AIC2_INFO1               0x0004
+#define AIC2_INFO3               0x000c
+#define AIC2_RESET               0x0010
+#define AIC2_RESET_RESET         (1u << 0)
 #define AIC2_CONFIG              0x0014
 #define AIC2_CONFIG_ENABLE       (1u << 0)
 
 #define AIC2_IRQ_CFG             0x2000
-#define AIC_EVENT                0x0000 /* Separate event MMIO window. */
-
+#define AIC2_EVENT               0x0000
 #define AIC_MAX_IRQ              0x400
-#define AIC_SW_SET               (AIC2_IRQ_CFG + AIC_MAX_IRQ * 4)
-#define AIC_SW_CLR               (AIC_SW_SET + AIC_MASK_WORDS * 4)
-#define AIC_MASK_SET             (AIC_SW_CLR + AIC_MASK_WORDS * 4)
-#define AIC_MASK_CLR             (AIC_MASK_SET + AIC_MASK_WORDS * 4)
-#define AIC_HW_STATE             (AIC_MASK_CLR + AIC_MASK_WORDS * 4)
-#define AIC2_LAYOUT_END          (AIC_HW_STATE + AIC_MASK_WORDS * 4)
 
 #define AIC_EVENT_TYPE_IRQ       1
-#define AIC_EVENT_IRQ_MASK       0xffff
 #define AIC_EVENT_TYPE_SHIFT     16
 #define AIC_IRQ_WORD(irq)        ((irq) >> 5)
 #define AIC_IRQ_BIT(irq)         (1u << ((irq) & 31))
+#define AIC_IRQ_CFG_TARGET       0x0f
 
 static void apple_aic_update(AppleAICState *aic)
 {
@@ -51,16 +45,15 @@ static void apple_aic_update(AppleAICState *aic)
             uint32_t bit = AIC_IRQ_BIT(irq);
             unsigned word = AIC_IRQ_WORD(irq);
 
-            if ((aic->mask[word] & bit) == 0 &&
-                ((aic->irq_level[irq] != 0) ||
-                 ((aic->sw_pending[word] & bit) != 0))) {
+            if (!(aic->mask[word] & bit) &&
+                (aic->irq_level[irq] || (aic->sw_pending[word] & bit))) {
                 active = true;
                 break;
             }
         }
     }
 
-    if (aic->cpus_cnt > 0 && aic->irqs) {
+    if (aic->cpus_cnt && aic->irqs) {
         qemu_set_irq(aic->irqs[0], active);
     }
 }
@@ -73,23 +66,17 @@ static uint32_t apple_aic_next_event(AppleAICState *aic)
         return 0;
     }
 
-    /* AIC v2 reports the lowest pending, unmasked IRQ for the boot CPU. */
     for (irq = 0; irq < aic->irq_cnt; irq++) {
         uint32_t bit = AIC_IRQ_BIT(irq);
         unsigned word = AIC_IRQ_WORD(irq);
 
-        if ((aic->mask[word] & bit) == 0 &&
-            ((aic->irq_level[irq] != 0) ||
-             ((aic->sw_pending[word] & bit) != 0))) {
-            /*
-             * Reading the event register acknowledges and masks the IRQ.
-             * The guest unmasks it again after completing its handler.
-             */
+        if (!(aic->mask[word] & bit) &&
+            (aic->irq_level[irq] || (aic->sw_pending[word] & bit))) {
+            /* AIC event reads auto-ack and mask the selected source. */
             aic->mask[word] |= bit;
             aic->sw_pending[word] &= ~bit;
             apple_aic_update(aic);
-            return (AIC_EVENT_TYPE_IRQ << AIC_EVENT_TYPE_SHIFT) |
-                   (irq & AIC_EVENT_IRQ_MASK);
+            return (AIC_EVENT_TYPE_IRQ << AIC_EVENT_TYPE_SHIFT) | irq;
         }
     }
 
@@ -98,53 +85,54 @@ static uint32_t apple_aic_next_event(AppleAICState *aic)
 
 static uint32_t apple_aic_read_core(AppleAICState *aic, hwaddr offset)
 {
-    unsigned irq;
+    unsigned index;
     unsigned word;
 
     switch (offset) {
-    case AIC_VERSION:
+    case AIC2_VERSION:
         return 2;
-    case AIC_INFO1:
-        /* One interrupt die; count comes from the D22 ipid-mask property. */
-        return aic->irq_cnt & 0xffff;
-    case AIC_INFO3:
-        /* The model exposes a 32-aligned table sized to its input lines. */
-        return (aic->max_irq & 0xffff) | (1u << 24);
+    case AIC2_INFO1:
+        /* One die, and the number of implemented IRQs. */
+        return aic->irq_cnt;
+    case AIC2_INFO3:
+        /* Max IRQ index and max die index; both are zero-based limits here. */
+        return (aic->max_irq & 0xffff);
     case AIC2_CONFIG:
         return aic->config;
     default:
         break;
     }
 
-    if (offset >= AIC2_IRQ_CFG &&
-        offset < AIC2_IRQ_CFG + aic->max_irq * 4 &&
-        (offset & 3) == 0) {
-        irq = (offset - AIC2_IRQ_CFG) / 4;
-        return aic->irq_cfg[irq];
+    if (offset >= aic->irq_cfg_base &&
+        offset < aic->sw_set_base &&
+        !(offset & 3)) {
+        index = (offset - aic->irq_cfg_base) / 4;
+        return aic->irq_cfg[index];
     }
 
-    if (offset >= AIC_SW_SET &&
-        offset < AIC_SW_SET + (aic->max_irq / 32) * 4 &&
-        (offset & 3) == 0) {
-        word = (offset - AIC_SW_SET) / 4;
+    if (offset >= aic->sw_set_base &&
+        offset < aic->sw_clr_base &&
+        !(offset & 3)) {
+        word = (offset - aic->sw_set_base) / 4;
         return aic->sw_pending[word];
     }
 
-    if (offset >= AIC_MASK_SET &&
-        offset < AIC_MASK_SET + (aic->max_irq / 32) * 4 &&
-        (offset & 3) == 0) {
-        word = (offset - AIC_MASK_SET) / 4;
+    if (offset >= aic->mask_set_base &&
+        offset < aic->mask_clr_base &&
+        !(offset & 3)) {
+        word = (offset - aic->mask_set_base) / 4;
         return aic->mask[word];
     }
 
-    if (offset >= AIC_HW_STATE &&
-        offset < AIC_HW_STATE + (aic->max_irq / 32) * 4 &&
-        (offset & 3) == 0) {
+    if (offset >= aic->hw_state_base &&
+        offset < aic->layout_end &&
+        !(offset & 3)) {
         uint32_t value = 0;
-        word = (offset - AIC_HW_STATE) / 4;
-        for (irq = word * 32; irq < MIN((word + 1) * 32, aic->irq_cnt); irq++) {
-            if (aic->irq_level[irq]) {
-                value |= AIC_IRQ_BIT(irq);
+        word = (offset - aic->hw_state_base) / 4;
+        for (index = word * 32;
+             index < MIN((word + 1) * 32, aic->irq_cnt); index++) {
+            if (aic->irq_level[index]) {
+                value |= AIC_IRQ_BIT(index);
             }
         }
         return value;
@@ -156,8 +144,20 @@ static uint32_t apple_aic_read_core(AppleAICState *aic, hwaddr offset)
 static void apple_aic_write_core(AppleAICState *aic,
                                  hwaddr offset, uint32_t value)
 {
-    unsigned irq;
+    unsigned index;
     unsigned word;
+
+    if (offset == AIC2_RESET) {
+        if (value & AIC2_RESET_RESET) {
+            memset(aic->sw_pending, 0, aic->mask_words * sizeof(uint32_t));
+            memset(aic->mask, 0xff, aic->mask_words * sizeof(uint32_t));
+            memset(aic->irq_level, 0, aic->irq_cnt * sizeof(uint8_t));
+            memset(aic->irq_cfg, 0, aic->max_irq * sizeof(uint32_t));
+            aic->config = 0;
+            apple_aic_update(aic);
+        }
+        return;
+    }
 
     if (offset == AIC2_CONFIG) {
         aic->config = value & AIC2_CONFIG_ENABLE;
@@ -165,33 +165,34 @@ static void apple_aic_write_core(AppleAICState *aic,
         return;
     }
 
-    if (offset >= AIC2_IRQ_CFG &&
-        offset < AIC2_IRQ_CFG + aic->max_irq * 4 &&
-        (offset & 3) == 0) {
-        irq = (offset - AIC2_IRQ_CFG) / 4;
-        aic->irq_cfg[irq] = value;
+    if (offset >= aic->irq_cfg_base &&
+        offset < aic->sw_set_base &&
+        !(offset & 3)) {
+        index = (offset - aic->irq_cfg_base) / 4;
+        /* Store the documented target/delay fields; other bits are reserved. */
+        aic->irq_cfg[index] = value & 0xff;
         return;
     }
 
-    if (offset >= AIC_SW_SET &&
-        offset < AIC_SW_SET + (aic->max_irq / 32) * 4 &&
-        (offset & 3) == 0) {
-        word = (offset - AIC_SW_SET) / 4;
+    if (offset >= aic->sw_set_base &&
+        offset < aic->sw_clr_base &&
+        !(offset & 3)) {
+        word = (offset - aic->sw_set_base) / 4;
         aic->sw_pending[word] |= value;
-    } else if (offset >= AIC_SW_CLR &&
-               offset < AIC_SW_CLR + (aic->max_irq / 32) * 4 &&
-               (offset & 3) == 0) {
-        word = (offset - AIC_SW_CLR) / 4;
+    } else if (offset >= aic->sw_clr_base &&
+               offset < aic->mask_set_base &&
+               !(offset & 3)) {
+        word = (offset - aic->sw_clr_base) / 4;
         aic->sw_pending[word] &= ~value;
-    } else if (offset >= AIC_MASK_SET &&
-               offset < AIC_MASK_SET + (aic->max_irq / 32) * 4 &&
-               (offset & 3) == 0) {
-        word = (offset - AIC_MASK_SET) / 4;
+    } else if (offset >= aic->mask_set_base &&
+               offset < aic->mask_clr_base &&
+               !(offset & 3)) {
+        word = (offset - aic->mask_set_base) / 4;
         aic->mask[word] |= value;
-    } else if (offset >= AIC_MASK_CLR &&
-               offset < AIC_MASK_CLR + (aic->max_irq / 32) * 4 &&
-               (offset & 3) == 0) {
-        word = (offset - AIC_MASK_CLR) / 4;
+    } else if (offset >= aic->mask_clr_base &&
+               offset < aic->hw_state_base &&
+               !(offset & 3)) {
+        word = (offset - aic->mask_clr_base) / 4;
         aic->mask[word] &= ~value;
     }
 
@@ -202,7 +203,7 @@ static uint64_t apple_aic_core_read(void *opaque, hwaddr offset, unsigned size)
 {
     AppleAICState *aic = APPLE_AIC(opaque);
 
-    if (size != 4 || (offset & 3) != 0 || offset >= aic->mapping_size) {
+    if (size != 4 || (offset & 3) || offset >= aic->mapping_size) {
         return 0;
     }
     return apple_aic_read_core(aic, offset);
@@ -213,7 +214,7 @@ static void apple_aic_core_write(void *opaque, hwaddr offset,
 {
     AppleAICState *aic = APPLE_AIC(opaque);
 
-    if (size != 4 || (offset & 3) != 0 || offset >= aic->mapping_size) {
+    if (size != 4 || (offset & 3) || offset >= aic->mapping_size) {
         return;
     }
     apple_aic_write_core(aic, offset, value);
@@ -223,7 +224,7 @@ static uint64_t apple_aic_event_read(void *opaque, hwaddr offset, unsigned size)
 {
     AppleAICState *aic = APPLE_AIC(opaque);
 
-    if (size != 4 || offset != AIC_EVENT) {
+    if (size != 4 || offset != AIC2_EVENT) {
         return 0;
     }
     return apple_aic_next_event(aic);
@@ -232,7 +233,6 @@ static uint64_t apple_aic_event_read(void *opaque, hwaddr offset, unsigned size)
 static void apple_aic_event_write(void *opaque, hwaddr offset,
                                   uint64_t value, unsigned size)
 {
-    /* The AIC v2 event aperture is read-only from the guest. */
     (void)opaque;
     (void)offset;
     (void)value;
@@ -264,7 +264,6 @@ static void apple_aic_set_irq(void *opaque, int irq, int level)
     if (irq < 0 || (unsigned)irq >= aic->irq_cnt) {
         return;
     }
-
     aic->irq_level[irq] = !!level;
     apple_aic_update(aic);
 }
@@ -293,11 +292,10 @@ static void init_apple_aic(Object *opaque)
     }
 
     aic->irq_cfg = g_new0(uint32_t, aic->max_irq);
-    aic->sw_pending = g_new0(uint32_t, aic->max_irq / 32);
-    aic->mask = g_new(uint32_t, aic->max_irq / 32);
+    aic->sw_pending = g_new0(uint32_t, aic->mask_words);
+    aic->mask = g_new(uint32_t, aic->mask_words);
     aic->irq_level = g_new0(uint8_t, aic->irq_cnt);
-
-    memset(aic->mask, 0xff, (aic->max_irq / 32) * sizeof(uint32_t));
+    memset(aic->mask, 0xff, aic->mask_words * sizeof(uint32_t));
 }
 
 AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
@@ -306,6 +304,7 @@ AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
     DeviceState *dev;
     AppleAICState *aic;
     XNUDTProp *prop;
+    uint32_t reg_words;
 
     assert(node != NULL);
     dev = qdev_new(TYPE_APPLE_AIC);
@@ -323,13 +322,22 @@ AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
     aic->event_mapping_size = ldq_le_p(prop->value + 24);
 
     prop = arm_get_xnu_devicetree_prop(node, "ipid-mask");
-    assert(prop != NULL && prop->length > 0 && (prop->length % 4) == 0);
-    aic->ipid_cnt = prop->length / 4;
-    aic->irq_cnt = aic->ipid_cnt * 32;
-    aic->max_irq = aic->irq_cnt; /* ipid-mask is a whole number of 32-bit words. */
+    assert(prop != NULL && prop->length > 0 && !(prop->length % 4));
+    aic->irq_cnt = (prop->length / 4) * 32;
+    aic->max_irq = aic->irq_cnt;
+    aic->mask_words = DIV_ROUND_UP(aic->max_irq, 32);
+    reg_words = aic->mask_words * sizeof(uint32_t);
+
+    aic->irq_cfg_base = AIC2_IRQ_CFG;
+    aic->sw_set_base = aic->irq_cfg_base + aic->max_irq * sizeof(uint32_t);
+    aic->sw_clr_base = aic->sw_set_base + reg_words;
+    aic->mask_set_base = aic->sw_clr_base + reg_words;
+    aic->mask_clr_base = aic->mask_set_base + reg_words;
+    aic->hw_state_base = aic->mask_clr_base + reg_words;
+    aic->layout_end = aic->hw_state_base + reg_words;
 
     assert(aic->irq_cnt > 0 && aic->irq_cnt <= AIC_MAX_IRQ);
-    assert(aic->mapping_size >= AIC2_LAYOUT_END);
+    assert(aic->mapping_size >= aic->layout_end);
     assert(aic->event_mapping_size >= sizeof(uint32_t));
     assert(cpus_cnt > 0);
 
@@ -353,9 +361,8 @@ static void reset_apple_aic(DeviceState *dev)
     if (!aic->mask) {
         return;
     }
-
-    memset(aic->sw_pending, 0, (aic->max_irq / 32) * sizeof(uint32_t));
-    memset(aic->mask, 0xff, (aic->max_irq / 32) * sizeof(uint32_t));
+    memset(aic->sw_pending, 0, aic->mask_words * sizeof(uint32_t));
+    memset(aic->mask, 0xff, aic->mask_words * sizeof(uint32_t));
     memset(aic->irq_level, 0, aic->irq_cnt * sizeof(uint8_t));
     memset(aic->irq_cfg, 0, aic->max_irq * sizeof(uint32_t));
     aic->config = 0;
@@ -366,7 +373,7 @@ static void apple_aic_class_init(ObjectClass *c, void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(c);
     (void)data;
-    dc->desc = "Apple AIC v2 (D22 behavioural model)";
+    dc->desc = "Apple AIC v2 (D22 single-CPU behavioural model)";
     dc->realize = apple_aic_realize;
     dc->reset = reset_apple_aic;
 }
