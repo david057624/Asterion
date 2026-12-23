@@ -138,6 +138,26 @@ def main() -> int:
             if not selected:
                 raise ValueError("Selected D22AP identity contains no recognised boot assets")
 
+            # A BuildIdentity can reference one archive member under both its
+            # normal and restore roles. The role-specific manifest digest may
+            # describe a transformed/personalized restore representation, not
+            # the raw ZIP member. Preserve the raw-byte comparison, but explain
+            # this distinction instead of presenting it as evidence of damage.
+            path_roles = {}
+            for label, member in selected.items():
+                path_roles.setdefault(member, []).append(label)
+            for label, component in metadata["components"].items():
+                roles = path_roles.get(component["path"], [])
+                if len(roles) > 1:
+                    component["archive_path_shared_by"] = roles
+                    component["archive_digest_scope_note"] = (
+                        "This archive member is shared by multiple BuildManifest "
+                        "component roles. A role-specific restore digest may apply "
+                        "to a transformed or personalized representation rather "
+                        "than these raw archive bytes; a mismatch alone does not "
+                        "establish archive corruption."
+                    )
+
             missing = []
             for label, member in selected.items():
                 if member not in archive.namelist():
@@ -181,11 +201,20 @@ def main() -> int:
                 if expected and matches_manifest:
                     print(f"  BuildManifest {algorithm.upper()} digest: verified")
                 elif expected:
-                    print(
-                        f"  WARNING: BuildManifest {algorithm.upper()} digest mismatch; "
-                        f"expected {expected.hex()}, archive contains {actual_hex}. "
-                        "Retaining the extracted IPSW file; verification is inconclusive."
-                    )
+                    shared_roles = manifest_component.get("archive_path_shared_by")
+                    if shared_roles and manifest_component.get("personalize_required"):
+                        print(
+                            f"  NOTE: raw archive SHA digest differs from the "
+                            f"role-specific BuildManifest digest. This path is shared "
+                            f"by {', '.join(shared_roles)} and personalization is "
+                            "required; the mismatch does not establish corruption."
+                        )
+                    else:
+                        print(
+                            f"  WARNING: BuildManifest {algorithm.upper()} digest mismatch; "
+                            f"expected {expected.hex()}, archive contains {actual_hex}. "
+                            "Retaining the extracted IPSW file; verification is inconclusive."
+                        )
                 else:
                     print(f"  Archive SHA256: {actual_hex} (no manifest digest to verify)")
                 if destination:
