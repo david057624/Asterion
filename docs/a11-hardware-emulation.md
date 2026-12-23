@@ -125,6 +125,14 @@ The emulator belongs in a separate QEMU backend, not in Rust UI toggles.
 10. **Other hardware** — display/DCP, touch, sensors, audio, power, battery and radios can be added in layers after the core boot path.
 11. **Asterion integration** — select the backend per instance, capture logs, preserve snapshots and keep the current generic QEMU backend as a fallback.
 
+## Current D22 boot path: direct kernel hand-off, not BootROM
+
+The pinned D22 QEMU machine currently takes paths for a kernelcache, device tree, ramdisk, trust cache and NVRAM proxy. Its `xnu_init_memory` routine scans the supplied kernelcache for a Mach-O image, loads the segments into guest RAM, patches the Apple device tree and constructs XNU boot arguments. It then enters the XNU kernel directly.
+
+That is useful for kernel and driver bring-up, but it bypasses the immutable A11 BootROM and the normal iBoot/DFU stages. It therefore cannot exercise checkm8's BootROM vulnerability, and it cannot be described as an iPhone X booting through Apple's real secure-boot chain. The next boot work must add a separate early-boot/USB-DFU path rather than disguising this direct kernel loader as BootROM emulation.
+
+The CI build now retains the compiled experimental D22 QEMU binary, runtime-library report and an explicit capability/limitation note in its workflow artifact. This makes it possible to test the machine independently of the existing HakiOS fallback, but the artifact is still a developer build, not an end-user iPhone emulator.
+
 ## Jailbreak acceptance requirements
 
 For an A11 checkm8/palera1n target, booting iOS userspace is not enough. The emulator must demonstrate:
