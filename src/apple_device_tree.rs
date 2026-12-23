@@ -398,6 +398,26 @@ mod tests {
     }
 
     #[test]
+    fn preserves_packed_interrupt_parent_property() {
+        let packed_parent = [0x24u32.to_le_bytes(), 0x4eu32.to_le_bytes()].concat();
+        let baseband = node(&[
+            ("name", b"baseband\0"),
+            ("interrupt-parent", &packed_parent),
+        ], &[]);
+        let root = node(&[("name", b"device-tree\0")], &[baseband]);
+
+        let tree = parse(&root).unwrap();
+        let inventory = tree.hardware_inventory().unwrap();
+        assert_eq!(inventory.len(), 1);
+        assert_eq!(inventory[0].path, "/device-tree/baseband");
+        assert_eq!(inventory[0].interrupt_parent, None);
+        assert_eq!(
+            inventory[0].raw_properties_hex.get("interrupt-parent").map(String::as_str),
+            Some("240000004e000000")
+        );
+    }
+
+    #[test]
     fn rejects_truncated_or_unreasonable_apple_tree() {
         assert!(parse(&[0; 20]).is_err());
         let mut malformed = Vec::new();
