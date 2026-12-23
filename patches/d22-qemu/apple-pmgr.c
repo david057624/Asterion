@@ -15,7 +15,6 @@
 #include "qemu/bswap.h"
 #include "hw/sysbus.h"
 #include "hw/arm/xnu.h"
-#include "hw/arm/xnudt.h"
 #include "hw/misc/apple-pmgr.h"
 
 #define TYPE_APPLE_T8015_PMGR "apple.t8015-pmgr"
