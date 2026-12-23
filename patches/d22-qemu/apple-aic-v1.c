@@ -244,6 +244,7 @@ static void apple_aic_reset_state(AppleAICState *aic)
         timer_del(aic->fast_ipi_timers[cpu]);
     }
     aic->config = 0;
+    t8015_ipi_countdown_ticks = 0;
 
     for (irq = 0; irq < aic->max_irq; irq++) {
         aic->target_cpu[irq] = 1;
@@ -583,6 +584,12 @@ static void apple_aic_finalize(Object *obj)
     for (cpu = 0; cpu < aic->cpus_cnt; cpu++) {
         timer_free(aic->fast_ipi_timers[cpu]);
         g_free(aic->fast_ipi_timer_contexts[cpu]);
+    }
+    if (t8015_aic == aic) {
+        t8015_aic = NULL;
+    }
+    if (aic->chip.iomem) {
+        memory_region_destroy(aic->chip.iomem);
     }
     g_free(aic->fast_ipi_timers);
     g_free(aic->fast_ipi_timer_contexts);
