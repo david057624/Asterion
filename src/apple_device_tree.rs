@@ -331,8 +331,36 @@ mod tests {
             0x2000_0000u64.to_le_bytes(),
             0x1000_0000u64.to_le_bytes(),
         ].concat();
-        let arm_io = node(&[("name", b"arm-io\0"), ("ranges", &ranges)], &[uart]);
-        let cpu = node(&[("name", b"cpu0\0"), ("reg", &val(0))], &[]);
+        let aic_reg = [
+            0x3210_0000u64.to_le_bytes(),
+            0x8000u64.to_le_bytes(),
+            0x3210_8000u64.to_le_bytes(),
+            0x1000u64.to_le_bytes(),
+        ].concat();
+        let ipid_mask = vec![0u8; 48];
+        let target_destinations = vec![1u8; 48];
+        let aic = node(&[
+            ("name", b"aic\0"),
+            ("compatible", b"aic,1\0"),
+            ("reg", &aic_reg),
+            ("#main-cpus", &val(6)),
+            ("#interrupt-cells", &val(1)),
+            ("aic-version", &val(2)),
+            ("ipid-mask", &ipid_mask),
+            ("target-destinations", &target_destinations),
+        ], &[]);
+        let arm_io = node(&[("name", b"arm-io\0"), ("ranges", &ranges)], &[uart, aic]);
+        let cpu = node(&[
+            ("name", b"cpu0\0"),
+            ("device_type", b"cpu\0"),
+            ("compatible", b"apple,monsoon\0ARM,v8\0"),
+            ("reg", &val(0)),
+            ("cpu-id", &val(0)),
+            ("cluster-id", &val(1)),
+            ("cluster-core-id", &val(1)),
+            ("cluster-type", b"P\0"),
+            ("state", b"waiting\0"),
+        ], &[]);
         let cpus = node(&[("name", b"cpus\0")], &[cpu]);
         let root = node(&[
             ("name", b"device-tree\0"),
@@ -345,7 +373,7 @@ mod tests {
         let tree = parse(&root).unwrap();
         assert_eq!(tree.root_strings("model"), vec!["iPhone10,3"]);
         let inventory = tree.hardware_inventory().unwrap();
-        assert_eq!(inventory.len(), 4);
+        assert_eq!(inventory.len(), 5);
         assert_eq!(inventory[0].path, "/device-tree");
         assert_eq!(inventory[0].compatible, vec!["apple,d22"]);
         assert_eq!(inventory[1].path, "/device-tree/arm-io");
@@ -353,9 +381,23 @@ mod tests {
         assert_eq!(inventory[2].path, "/device-tree/arm-io/uart0");
         assert_eq!(inventory[2].registers, vec![RegisterRegion { base: 0x22e6_0000, size: 0x1000 }]);
         assert_eq!(inventory[2].interrupts, vec![42]);
-        assert_eq!(inventory[3].path, "/device-tree/cpus/cpu0");
-        assert!(inventory[3].registers.is_empty());
-        assert_eq!(inventory[3].reg_raw_hex.as_deref(), Some("00000000"));
+        assert_eq!(inventory[3].path, "/device-tree/arm-io/aic");
+        assert_eq!(inventory[3].main_cpus, Some(6));
+        assert_eq!(inventory[3].interrupt_cells, Some(1));
+        assert_eq!(inventory[3].aic_version, Some(2));
+        assert_eq!(inventory[3].ipid_mask_bytes, Some(48));
+        assert_eq!(inventory[3].registers, vec![
+            RegisterRegion { base: 0x3210_0000, size: 0x8000 },
+            RegisterRegion { base: 0x3210_8000, size: 0x1000 },
+        ]);
+        assert_eq!(inventory[4].path, "/device-tree/cpus/cpu0");
+        assert!(inventory[4].registers.is_empty());
+        assert_eq!(inventory[4].reg_raw_hex.as_deref(), Some("00000000"));
+        assert_eq!(inventory[4].cpu_id, Some(0));
+        assert_eq!(inventory[4].cluster_id, Some(1));
+        assert_eq!(inventory[4].cluster_core_id, Some(1));
+        assert_eq!(inventory[4].cluster_type.as_deref(), Some("P"));
+        assert_eq!(inventory[4].cpu_state.as_deref(), Some("waiting"));
     }
 
     #[test]
