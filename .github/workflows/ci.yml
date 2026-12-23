@@ -41,6 +41,8 @@ jobs:
               - 'ci/build-d22-qemu.sh'
               - 'qemu/run-d22.sh'
               - 'tools/d22-ipsw-extract.py'
+              - 'tools/d22-img4-extract.py'
+              - 'tests/test_d22_img4_extract.py'
               - 'docs/d22-runner.md'
               - 'patches/d22-qemu/**'
               - 'docs/a11-hardware-emulation.md'
