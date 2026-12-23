@@ -70,7 +70,7 @@ PY
 
 printf 'D22 machine: iPhone X / T8015 direct-kernel bring-up\n'
 printf 'CPU topology: 4 Mistral + 2 Monsoon (A57 TCG execution backend)\n'
-printf 'RAM: %s bytes; TCG: multi-threaded; translation cache: 2048 MiB\n' "$RAM_SIZE"
+printf 'RAM: %s bytes; TCG: multi-threaded; translation cache: 2048 MiB\n' "$RAM_BYTES"
 printf 'Display: disabled in this bring-up runner; the D22 display/DCP model is not implemented.\n'
 printf 'This run cannot validate BootROM, iBoot, USB DFU, SEP or checkm8.\n'
 
