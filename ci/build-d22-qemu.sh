@@ -75,6 +75,50 @@ machine_path.write_text(machine)
 PY
 echo "Installed and wired the Apple S5L UART model." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
+# Install the two T8015 PMGR windows and the power-domain register model.
+install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-pmgr.c" \
+    "$SOURCE_DIR/hw/misc/apple-pmgr.c"
+install -D -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-pmgr.h" \
+    "$SOURCE_DIR/include/hw/misc/apple-pmgr.h"
+
+python3 - "$SOURCE_DIR/hw/misc/meson.build" "$SOURCE_DIR/hw/arm/t8015-idevice.c" <<'PY'
+from pathlib import Path
+import sys
+
+meson_path = Path(sys.argv[1])
+meson = meson_path.read_text()
+apple_line = "softmmu_ss.add(files('apple-pmgr.c'))"
+if apple_line not in meson:
+    marker = "# ARM devices"
+    if marker not in meson:
+        raise SystemExit("Could not locate the ARM device section in hw/misc/meson.build")
+    meson = meson.replace(marker, apple_line + "\n\n" + marker, 1)
+meson_path.write_text(meson)
+
+machine_path = Path(sys.argv[2])
+machine = machine_path.read_text()
+include_line = '#include "hw/misc/apple-pmgr.h"'
+if include_line not in machine:
+    marker = '#include "hw/char/apple-s5l-uart.h"'
+    if marker not in machine:
+        raise SystemExit("Could not locate the Apple S5L UART include in the D22 machine")
+    machine = machine.replace(marker, marker + "\n" + include_line, 1)
+
+marker = "    xnu_init_memory(&s->bootinfo, s, devicetree, (const uint8_t *)nvram_proxy_data, &entry, as, sysmem, &s->pc_pa, &s->bootargs_pa);"
+calls = marker + """
+    apple_pmgr_create(s->soc_base_pa,
+        arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io/pmgr"));
+    apple_pmgr_create(s->soc_base_pa,
+        arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io/pmgr_mini"));"""
+if "apple_pmgr_create(s->soc_base_pa" not in machine:
+    if marker not in machine:
+        raise SystemExit("Could not locate D22 XNU memory initialization point")
+    machine = machine.replace(marker, calls, 1)
+machine_path.write_text(machine)
+PY
+echo "Installed and wired both Apple T8015 PMGR windows." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
+
 # The fork includes a reference to a display header missing from this revision.
 # The display callback is an empty placeholder and the source is not built by meson.
 if [[ ! -f "$SOURCE_DIR/include/hw/display/d22-display.h" ]]; then
