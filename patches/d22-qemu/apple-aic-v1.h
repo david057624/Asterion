@@ -41,6 +41,7 @@ typedef struct AppleAICState {
     uint32_t *ipi_pending;
     uint32_t *ipi_mask;
     uint32_t *fast_ipi_pending;
+    uint8_t *fast_ipi_event_pending;
     uint64_t *cpu_mpidr;
     ARMCPU **cpus;
     QEMUTimer **fast_ipi_timers;
