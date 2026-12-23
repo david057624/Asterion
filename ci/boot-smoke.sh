@@ -38,7 +38,7 @@ p = Path("qemu/run.sh")
 s = p.read_text()
 base = "-accel tcg,tb-size=${QEMU_TB_MB:-384}"
 legacy = base + ",thread=multi"
-optimized = "-accel tcg,tb-size=${QEMU_TB_MB:-1024},thread=multi"
+optimized = "-accel tcg,tb-size=${QEMU_TB_MB:-384},thread=multi"
 if optimized not in s:
     if legacy in s:
         s = s.replace(legacy, optimized, 1)
@@ -102,8 +102,8 @@ echo "== Boot Darwin in headless QEMU =="
 ASTERION_VCPUS="$(nproc)"
 (( ASTERION_VCPUS > 8 )) && ASTERION_VCPUS=8
 (( ASTERION_VCPUS < 4 )) && ASTERION_VCPUS=4
-echo "QEMU profile: ${ASTERION_VCPUS} vCPUs, 1 GiB TCG translation cache"
-QEMU_SMP="$ASTERION_VCPUS" CMDLINE="cpus=$ASTERION_VCPUS" QEMU_TB_MB=1024 QEMU_TCG_THREAD=multi QEMU_RAM_GB=7 QEMU_NET=1 qemu/run-darwin.sh 1200 -display none \
+echo "QEMU profile: ${ASTERION_VCPUS} vCPUs, 384 MiB TCG translation cache"
+QEMU_SMP="$ASTERION_VCPUS" CMDLINE="cpus=$ASTERION_VCPUS" QEMU_TCG_THREAD=multi QEMU_RAM_GB=7 QEMU_NET=1 qemu/run-darwin.sh 1200 -display none \
     > "$ARTIFACT_DIR/qemu.log" 2>&1 &
 QEMU_PID=$!
 
