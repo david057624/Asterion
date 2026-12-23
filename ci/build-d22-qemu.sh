@@ -503,7 +503,7 @@ for cpu in apple-mistral apple-monsoon; do
     # catches invalid CPU class registration and duplicate/bad sysreg tables.
     set +e
     timeout --signal=TERM 2s "$QEMU" \
-        -M virt -cpu "$cpu" -smp 1 -m 128M -S \
+        -M none -cpu "$cpu" -smp 1 -m 128M -S \
         -display none -serial none -monitor none -nodefaults \
         >"$LOG_DIR/cpu-${cpu}-smoke.log" 2>&1
     smoke_status=$?
