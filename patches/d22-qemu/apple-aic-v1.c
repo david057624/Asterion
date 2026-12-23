@@ -14,6 +14,7 @@
 #include "qapi/error.h"
 #include "qemu-common.h"
 #include "qemu/module.h"
+#include "hw/irq.h"
 #include "hw/arm/apple-aic.h"
 
 #define AIC_INFO                 0x0004
@@ -361,7 +362,7 @@ AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
     aic->cpus_cnt = cpus_cnt;
     assert(aic->cpus_cnt > 0 && aic->cpus_cnt <= 32);
 
-    init_apple_aic(dev);
+    init_apple_aic(OBJECT(dev));
     return aic;
 }
 
