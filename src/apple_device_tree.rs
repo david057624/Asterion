@@ -267,12 +267,14 @@ mod tests {
         let tree = parse(&root).unwrap();
         assert_eq!(tree.root_strings("model"), vec!["iPhone10,3"]);
         let inventory = tree.hardware_inventory().unwrap();
-        assert_eq!(inventory.len(), 2);
-        assert_eq!(inventory[0].path, "/device-tree/arm-io");
-        assert_eq!(inventory[0].ranges, vec![0, 0x2000_0000, 0x1000_0000]);
-        assert_eq!(inventory[1].path, "/device-tree/arm-io/uart0");
-        assert_eq!(inventory[1].registers, vec![RegisterRegion { base: 0x22e6_0000, size: 0x1000 }]);
-        assert_eq!(inventory[1].interrupts, vec![42]);
+        assert_eq!(inventory.len(), 3);
+        assert_eq!(inventory[0].path, "/device-tree");
+        assert_eq!(inventory[0].compatible, vec!["apple,d22"]);
+        assert_eq!(inventory[1].path, "/device-tree/arm-io");
+        assert_eq!(inventory[1].ranges, vec![0, 0x2000_0000, 0x1000_0000]);
+        assert_eq!(inventory[2].path, "/device-tree/arm-io/uart0");
+        assert_eq!(inventory[2].registers, vec![RegisterRegion { base: 0x22e6_0000, size: 0x1000 }]);
+        assert_eq!(inventory[2].interrupts, vec![42]);
     }
 
     #[test]
