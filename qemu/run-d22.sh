@@ -12,6 +12,7 @@ RAMDISK="${D22_RAMDISK:-}"
 TRUSTCACHE="${D22_TRUSTCACHE:-}"
 NVRAM="${D22_NVRAM:-}"
 RAM_SIZE="${D22_RAM_SIZE:-3G}"
+RAM_BYTES="$(python3 -c 'import re,sys; s=sys.argv[1].strip().upper(); m=re.fullmatch(r"([0-9]+)([KMG]?)",s); assert m, "D22_RAM_SIZE must be bytes or K/M/G"; n=int(m.group(1))*{"":1,"K":1024,"M":1024**2,"G":1024**3}[m.group(2)]; assert n>=1024**3, "D22 requires at least 1 GiB RAM"; print(n)' "$RAM_SIZE")"
 BOOTARGS="${D22_BOOTARGS:-}"
 
 fail() { printf 'D22 preflight: %s\n' "$*" >&2; exit 2; }
@@ -46,16 +47,16 @@ PY
 
 printf 'D22 machine: iPhone X / T8015 direct-kernel bring-up\n'
 printf 'CPU topology: 4 Mistral + 2 Monsoon (A57 TCG execution backend)\n'
-printf 'RAM: %s; TCG: multi-threaded; translation cache: 2048 MiB\n' "$RAM_SIZE"
+printf 'RAM: %s bytes; TCG: multi-threaded; translation cache: 2048 MiB\n' "$RAM_SIZE"
 printf 'Display: disabled in this bring-up runner; the D22 display/DCP model is not implemented.\n'
 printf 'This run cannot validate BootROM, iBoot, USB DFU, SEP or checkm8.\n'
 
 exec "$QEMU" \
-    -M "d22-idevice,kernelcache=$KERNELCACHE,devicetree=$DEVICETREE,ramdisk=$RAMDISK,trustcache=$TRUSTCACHE,nvram=$NVRAM,bootargs=$BOOTARGS,ram-size=$RAM_SIZE" \
+    -M "d22-idevice,kernelcache=$KERNELCACHE,devicetree=$DEVICETREE,ramdisk=$RAMDISK,trustcache=$TRUSTCACHE,nvram=$NVRAM,bootargs=$BOOTARGS,ram-size=$RAM_BYTES" \
     -accel tcg,thread=multi,tb-size=2048 \
     -cpu apple-mistral \
     -smp 6 \
-    -m "$RAM_SIZE" \
+    -m "$RAM_BYTES" \
     -display none \
     -serial stdio \
     -monitor none \
