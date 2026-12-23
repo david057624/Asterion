@@ -384,6 +384,14 @@ if old in source:
     source = source.replace(old, new, 1)
 elif new not in source:
     raise SystemExit("Could not locate D22 AIC-to-CPU interrupt wiring")
+aic_cpu_hook = """    aic->cpu = s->cpu;
+    for (unsigned int cpu = 0; cpu < 6; cpu++) {
+        apple_aic_set_cpu(aic, cpu, s->cpus[cpu]);
+    }"""
+if aic_cpu_hook not in source:
+    if "    aic->cpu = s->cpu;" not in source:
+        raise SystemExit("Could not locate D22 AIC CPU state assignment")
+    source = source.replace("    aic->cpu = s->cpu;", aic_cpu_hook, 1)
 path.write_text(source)
 PY
 echo "Installed Apple MIDR CPU identities and six-core T8015 MPIDR topology (secondary CPUs parked)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
