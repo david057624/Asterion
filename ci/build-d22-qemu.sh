@@ -131,7 +131,7 @@ cpu64 = cpu64_path.read_text()
 if '#include "hw/arm/apple-aic.h"' not in cpu64:
     cpu64 = cpu64.replace(
         '#include "hw/qdev-properties.h"',
-        '#include "hw/qdev-properties.h"\\n#include "hw/arm/apple-aic.h"',
+        '#include "hw/qdev-properties.h"\n#include "hw/arm/apple-aic.h"',
         1,
     )
 marker = "static const ARMCPUInfo aarch64_cpus[] = {"
@@ -223,8 +223,8 @@ if "ARMCPU *cpus[6];" not in header:
 machine_header_path.write_text(header)
 
 machine = machine_path.read_text()
-machine = machine.replace("    ARMCPU *cpu;\\n", "", 1)
-machine = machine.replace("    DeviceState *cpudev;\\n", "", 1)
+machine = machine.replace("    ARMCPU *cpu;\n", "", 1)
+machine = machine.replace("    DeviceState *cpudev;\n", "", 1)
 old_cpu_block = """    // setting up cpu
     Object *cpuobj = object_new(machine->cpu_type);
     cpu = ARM_CPU(cpuobj);
