@@ -19,6 +19,8 @@
 #include "hw/irq.h"
 #include "hw/arm/apple-aic.h"
 
+static AppleAICState *t8015_aic;
+
 #define AIC_INFO                 0x0004
 #define AIC_CONFIG               0x0010
 #define AIC_WHOAMI               0x2000
@@ -80,7 +82,8 @@ static void apple_aic_update(AppleAICState *aic)
     for (cpu = 0; cpu < aic->cpus_cnt; cpu++) {
         bool active = false;
 
-        if ((aic->ipi_pending[cpu] & ~aic->ipi_mask[cpu]) != 0) {
+        if ((aic->ipi_pending[cpu] & ~aic->ipi_mask[cpu]) != 0 ||
+            aic->fast_ipi_pending[cpu]) {
             active = true;
         }
 
@@ -223,6 +226,7 @@ static void apple_aic_reset_state(AppleAICState *aic)
     memset(aic->irq_level, 0, aic->irq_cnt * sizeof(uint8_t));
     memset(aic->ipi_pending, 0, aic->cpus_cnt * sizeof(uint32_t));
     memset(aic->ipi_mask, 0xff, aic->cpus_cnt * sizeof(uint32_t));
+    memset(aic->fast_ipi_pending, 0, aic->cpus_cnt * sizeof(uint32_t));
     aic->config = 0;
 
     for (irq = 0; irq < aic->max_irq; irq++) {
@@ -364,8 +368,65 @@ static void init_apple_aic(Object *opaque)
     aic->irq_level = g_new0(uint8_t, aic->irq_cnt);
     aic->ipi_pending = g_new0(uint32_t, aic->cpus_cnt);
     aic->ipi_mask = g_new0(uint32_t, aic->cpus_cnt);
+    aic->fast_ipi_pending = g_new0(uint32_t, aic->cpus_cnt);
+    aic->cpu_mpidr = g_new0(uint64_t, aic->cpus_cnt);
+    if (aic->cpus_cnt == 6) {
+        aic->cpu_mpidr[0] = 0x00000000;
+        aic->cpu_mpidr[1] = 0x00000001;
+        aic->cpu_mpidr[2] = 0x00000002;
+        aic->cpu_mpidr[3] = 0x00000003;
+        aic->cpu_mpidr[4] = 0x00010004;
+        aic->cpu_mpidr[5] = 0x00010005;
+    }
 
     apple_aic_reset_state(aic);
+}
+
+uint64_t apple_aic_fast_ipi_status(unsigned cpu)
+{
+    if (t8015_aic == NULL || cpu >= t8015_aic->cpus_cnt) {
+        return 0;
+    }
+    return t8015_aic->fast_ipi_pending[cpu] & 1;
+}
+
+void apple_aic_fast_ipi_clear(unsigned cpu)
+{
+    if (t8015_aic == NULL || cpu >= t8015_aic->cpus_cnt) {
+        return;
+    }
+    t8015_aic->fast_ipi_pending[cpu] = 0;
+    apple_aic_update(t8015_aic);
+}
+
+/*
+ * A11 implements only SYS_APL_IPI_RR_GLOBAL_EL1. Its target consists of
+ * MPIDR Aff0 in bits 7:0 and Aff2 in bits 23:16. RR type 1 retracts a
+ * pending request; immediate, deferred and nowake requests are currently
+ * delivered immediately as a timing approximation.
+ */
+void apple_aic_fast_ipi_request(uint64_t request)
+{
+    unsigned target_cpu = request & 0xff;
+    unsigned target_cluster = (request >> 16) & 0xff;
+    unsigned request_type = (request >> 28) & 0x3;
+    unsigned cpu;
+
+    if (t8015_aic == NULL) {
+        return;
+    }
+
+    for (cpu = 0; cpu < t8015_aic->cpus_cnt; cpu++) {
+        uint64_t mpidr = t8015_aic->cpu_mpidr[cpu];
+        unsigned aff0 = mpidr & 0xff;
+        unsigned aff2 = (mpidr >> 16) & 0xff;
+
+        if (aff0 == target_cpu && aff2 == target_cluster) {
+            t8015_aic->fast_ipi_pending[cpu] = request_type == 1 ? 0 : 1;
+            apple_aic_update(t8015_aic);
+            return;
+        }
+    }
 }
 
 AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
@@ -413,6 +474,7 @@ AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
     assert(aic->mapping_size <= 0x10000);
 
     init_apple_aic(OBJECT(dev));
+    t8015_aic = aic;
     return aic;
 }
 
