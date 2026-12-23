@@ -365,6 +365,7 @@ static void reset_apple_aic(DeviceState *dev)
 static void apple_aic_class_init(ObjectClass *c, void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(c);
+    (void)data;
     dc->desc = "Apple AIC v2 (D22 behavioural model)";
     dc->realize = apple_aic_realize;
     dc->reset = reset_apple_aic;
