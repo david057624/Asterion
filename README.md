@@ -58,6 +58,24 @@ Asterion enables QEMU's virtual Ethernet connection. When WSLg's PulseAudio sock
 - `L` sends the Lock/Power button.
 - `Up` and `Down` change volume.
 
+### Phone screen mirroring and control
+
+The launcher also exposes a noVNC browser gateway for the running guest:
+- QEMU's VNC server remains bound to WSL loopback (127.0.0.1:5900).
+- noVNC/websockify serves the display and forwards pointer input on TCP port 6080.
+- On a phone connected to the same trusted Wi-Fi, open `http://<PC-LAN-IP>:6080/vnc.html?autoconnect=true&resize=scale`. Tap and drag on the guest display to send touch-style input.
+
+**First-time WSL2 NAT setup (Windows PowerShell as Administrator):**
+
+```powershell
+$wslIp = (wsl.exe hostname -I).Trim().Split(' ')[0]
+netsh interface portproxy delete v4tov4 listenaddress=0.0.0.0 listenport=6080 2>$null
+netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport=6080 connectaddress=$wslIp connectport=6080
+New-NetFirewallRule -DisplayName "Asterion phone remote control" -Direction Inbound -Protocol TCP -LocalPort 6080 -Action Allow
+```
+
+Find the PC's Wi-Fi IPv4 address with `ipconfig`, then use that address in the phone URL. If the WSL IP changes after a restart, rerun the portproxy commands. This gateway has no login in this experimental version: use it only on a trusted private Wi-Fi network, remove the firewall rule when finished, and never expose port 6080 to the internet.
+
 ### What works, and what does not
 
 The pinned HakiOS QEMU profile documents a working display, mouse-as-touch input, keyboard buttons, virtual storage, virtio-net networking and virtio sound. Its QEMU device uses software rendering; it has no GPU acceleration.
