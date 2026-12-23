@@ -540,7 +540,7 @@ fi
 # configurable firmware inputs. This is a registration/configuration smoke
 # test only; without real D22 firmware it is not an iOS boot test.
 "$QEMU" -M d22-idevice,help > "$LOG_DIR/d22-machine-properties.txt" 2>&1
-for property in kernelcache devicetree ramdisk trustcache nvram bootargs ram-size ramfb; do
+for property in kernel dtb initrd append firmware graphics usb smp; do
     if ! grep -Fq "$property" "$LOG_DIR/d22-machine-properties.txt"; then
         echo "D22 machine property is missing: $property" >&2
         cat "$LOG_DIR/d22-machine-properties.txt" >&2
