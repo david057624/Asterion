@@ -68,7 +68,7 @@ impl AppleDeviceTree {
     pub fn hardware_inventory(&self) -> Result<Vec<HardwareNode>> {
         let mut nodes = Vec::new();
         let path = format!("/{}", self.root.name);
-        walk(&self.root, &path, 2, 1, &mut nodes)?;
+        walk(&self.root, &path, &mut nodes)?;
         Ok(nodes)
     }
 }
@@ -113,19 +113,13 @@ fn parse_node(data: &[u8], cursor: &mut usize, depth: usize, total_nodes: &mut u
     Ok(Node { name, properties, children })
 }
 
-fn walk(
-    node: &Node,
-    path: &str,
-    parent_address_cells: usize,
-    parent_size_cells: usize,
-    output: &mut Vec<HardwareNode>,
-) -> Result<()> {
+fn walk(node: &Node, path: &str, output: &mut Vec<HardwareNode>) -> Result<()> {
     let compatible = node.properties.get("compatible").map(|v| string_list(v)).unwrap_or_default();
     let status = node.properties.get("status").and_then(|v| decode_string(v));
     let device_type = node.properties.get("device_type").and_then(|v| decode_string(v));
     let registers = match node.properties.get("reg") {
-        Some(value) => decode_registers(value, parent_address_cells, parent_size_cells)
-            .with_context(|| format!("Invalid reg property at {path}"))?,
+        Some(value) => decode_registers(value)
+            .with_context(|| format!("Invalid Apple reg property at {path}"))?,
         None => Vec::new(),
     };
     let ranges = match node.properties.get("ranges") {
@@ -159,26 +153,22 @@ fn walk(
         });
     }
 
-    let address_cells = decode_cell_count(node, "#address-cells", 2)?;
-    let size_cells = decode_cell_count(node, "#size-cells", 1)?;
     for (index, child) in node.children.iter().enumerate() {
         let component = if child.name.is_empty() { format!("unnamed-{index}") } else { child.name.clone() };
-        walk(child, &format!("{path}/{component}"), address_cells, size_cells, output)?;
+        walk(child, &format!("{path}/{component}"), output)?;
     }
     Ok(())
 }
 
-fn decode_registers(value: &[u8], address_cells: usize, size_cells: usize) -> Result<Vec<RegisterRegion>> {
-    ensure!(address_cells > 0 && address_cells <= 2, "Unsupported #address-cells value {address_cells}");
-    ensure!(size_cells <= 2, "Unsupported #size-cells value {size_cells}");
-    let cells_per_region = address_cells + size_cells;
-    ensure!(cells_per_region > 0, "Empty reg tuple");
-    ensure!(value.len() % (cells_per_region * 4) == 0, "reg property is not a whole number of tuples");
+// The D22 iPhone X machine reads Apple's reg property as consecutive
+// little-endian u64 base/size pairs (not standard FDT address/size cells).
+fn decode_registers(value: &[u8]) -> Result<Vec<RegisterRegion>> {
+    ensure!(value.len() % 16 == 0, "Apple reg property must contain 64-bit base/size pairs");
     let mut regions = Vec::new();
-    for tuple in value.chunks_exact(cells_per_region * 4) {
+    for tuple in value.chunks_exact(16) {
         regions.push(RegisterRegion {
-            base: decode_cells(&tuple[..address_cells * 4])?,
-            size: decode_cells(&tuple[address_cells * 4..])?,
+            base: u64::from_le_bytes(tuple[..8].try_into()?),
+            size: u64::from_le_bytes(tuple[8..16].try_into()?),
         });
     }
     Ok(regions)
@@ -281,12 +271,7 @@ mod tests {
             0x2000_0000u64.to_le_bytes(),
             0x1000_0000u64.to_le_bytes(),
         ].concat();
-        let arm_io = node(&[
-            ("name", b"arm-io\0"),
-            ("#address-cells", &val(2)),
-            ("#size-cells", &val(2)),
-            ("ranges", &ranges),
-        ], &[uart]);
+        let arm_io = node(&[("name", b"arm-io\0"), ("ranges", &ranges)], &[uart]);
         let root = node(&[
             ("name", b"device-tree\0"),
             ("model", b"iPhone10,3\0"),
