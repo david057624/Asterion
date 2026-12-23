@@ -43,6 +43,17 @@ class Img4ExtractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             MODULE.extract_payload(b"\x30\x82\x01")
 
+
+    def test_lzfse_round_trip_when_module_available(self):
+        try:
+            import lzfse
+        except ImportError:
+            self.skipTest("optional lzfse module is not installed")
+        original = (b"D22 device-tree test payload " * 128)
+        compressed = lzfse.compress(original)
+        self.assertTrue(compressed.startswith((b"bvx1", b"bvx2", b"bvxn", b"bvx$")))
+        self.assertEqual(MODULE.decode_lzfse(compressed), original)
+
     def test_lzfse_requires_stream_signature(self):
         with self.assertRaisesRegex(ValueError, "signature"):
             MODULE.decode_lzfse(b"not-compressed")
