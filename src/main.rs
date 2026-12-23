@@ -1,3 +1,4 @@
+mod apple_hardware;
 mod boot;
 mod devices;
 mod firmware;
@@ -776,6 +777,40 @@ impl AsterionApp {
             ui.add_enabled(false, egui::Button::new("Install jailbreak  ·  unavailable for this guest"));
             ui.label(muted("These controls will only become available after Asterion has a compatible virtual signing or jailbreak implementation."));
             ui.label("Asterion keeps the per-instance Tools folder ready for future tools, but does not download or run incompatible installers.");
+        });
+
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            ui.heading("Apple hardware emulation · iPhone X / A11");
+            status_pill(
+                ui,
+                if apple_hardware::T8015_MACHINE_IMPLEMENTED {
+                    "T8015 MACHINE IMPLEMENTED"
+                } else {
+                    "HARDWARE MODEL IN DEVELOPMENT"
+                },
+                !apple_hardware::T8015_MACHINE_IMPLEMENTED,
+            );
+            ui.add_space(5.0);
+            ui.label(format!(
+                "{} · {} · board {}",
+                apple_hardware::IPHONE_X.name,
+                apple_hardware::IPHONE_X.soc,
+                apple_hardware::IPHONE_X.board_id,
+            ));
+            ui.label("CPU topology from the public T8015 device tree: 4 efficiency cores (Mistral) and 2 performance cores (Monsoon).");
+            ui.label(format!(
+                "{} of {} required hardware blocks currently implemented in Asterion.",
+                apple_hardware::implemented_component_count(),
+                apple_hardware::REQUIRED_COMPONENTS.len(),
+            ));
+            for component in apple_hardware::REQUIRED_COMPONENTS {
+                ui.horizontal(|ui| {
+                    ui.label(muted("NOT IMPLEMENTED"));
+                    ui.label(component);
+                });
+            }
+            ui.label(muted("The existing HakiOS guest still uses generic QEMU virt. These entries are the requirements for the separate Apple T8015 machine; the iPhone X backend is not bootable yet."));
         });
 
         ui.add_space(12.0);
