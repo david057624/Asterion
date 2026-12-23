@@ -39,9 +39,14 @@ typedef struct AppleAICState {
     uint8_t *irq_level;
     uint32_t *ipi_pending;
     uint32_t *ipi_mask;
+    uint32_t *fast_ipi_pending;
+    uint64_t *cpu_mpidr;
 } AppleAICState;
 
 AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
                                 XNUDTNode *node);
+void apple_aic_fast_ipi_request(uint64_t request);
+uint64_t apple_aic_fast_ipi_status(unsigned cpu);
+void apple_aic_fast_ipi_clear(unsigned cpu);
 
 #endif
