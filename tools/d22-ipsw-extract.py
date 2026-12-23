@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import plistlib
 import sys
 import zipfile
@@ -95,13 +96,40 @@ def main() -> int:
 
             selected = {}
             component_manifest = identity.get("Manifest", {})
+            metadata = {
+                "product_build_version": build,
+                "supported_product_types": sorted(supported_products),
+                "device_class": info.get("DeviceClass"),
+                "variant": info.get("Variant"),
+                "components": {},
+                "note": (
+                    "BuildManifest metadata only; this does not decrypt payloads, "
+                    "verify signatures, or provide device-specific personalization."
+                ),
+            }
             for key, label in COMPONENTS.items():
                 entry = component_manifest.get(key)
                 if not isinstance(entry, dict):
                     continue
-                path = entry.get("Info", {}).get("Path")
+                entry_info = entry.get("Info", {})
+                path = entry_info.get("Path")
                 if path:
-                    selected.setdefault(label, safe_member_path(path))
+                    member = safe_member_path(path)
+                    selected.setdefault(label, member)
+                    digest = entry.get("Digest")
+                    metadata["components"][label] = {
+                        "manifest_key": key,
+                        "path": member,
+                        "digest": digest.hex() if isinstance(digest, bytes) else digest,
+                        "digest_type": entry.get("DigestType"),
+                        "trusted": entry.get("Trusted"),
+                        "is_loaded_by_iboot": entry.get("IsLoadedByiBoot"),
+                        "personalized": entry.get("Personalized"),
+                        "info": {
+                            name: value for name, value in entry_info.items()
+                            if isinstance(value, (str, int, float, bool, type(None)))
+                        },
+                    }
 
             if not selected:
                 raise ValueError("Selected D22AP identity contains no recognised boot assets")
@@ -130,6 +158,14 @@ def main() -> int:
                 print("\nMissing components:")
                 for item in missing:
                     print(f"  - {item}")
+            if not args.list:
+                metadata_path = args.output / "buildmanifest-metadata.json"
+                metadata_path.write_text(
+                    json.dumps(metadata, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+                print(f"BuildManifest metadata: {metadata_path}")
+
             print("\nExtraction is not decryption. IMG4/IM4P assets may still require "
                   "legitimate decryption keys before QEMU can load them.")
             print("The IPSW does not provide a ready-to-use device NVRAM proxy.")
