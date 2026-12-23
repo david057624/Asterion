@@ -145,9 +145,9 @@ python3 - <<'PY'
 from pathlib import Path
 p = Path("qemu/run.sh")
 s = p.read_text()
-base = "-accel tcg,tb-size=${{QEMU_TB_MB:-384}}"
+base = "-accel tcg,tb-size=${QEMU_TB_MB:-384}"
 legacy = base + ",thread=multi"
-optimized = "-accel tcg,tb-size=${{QEMU_TB_MB:-384}},thread=multi"
+optimized = "-accel tcg,tb-size=${QEMU_TB_MB:-384},thread=multi"
 if optimized not in s:
     if legacy in s:
         s = s.replace(legacy, optimized, 1)
