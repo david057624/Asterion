@@ -352,7 +352,7 @@ machine_path.write_text(machine)
 
 # Keep the kernel's Apple timebase-frequency properties and CNTFRQ_EL0
 # consistent with the T8015 24 MHz always-on reference clock.
-xnu_path = Path(sys.argv[1]).parent / "xnu.c"
+xnu_path = machine_path.parent / "xnu.c"
 xnu = xnu_path.read_text()
 old_freq = "uint64_t freq = 2000000;"
 new_freq = "uint64_t freq = 24000000;"
