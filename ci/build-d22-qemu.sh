@@ -444,5 +444,27 @@ for cpu in apple-mistral apple-monsoon; do
 done
 
 echo "Verified D22 machine, Apple AIC/S5L UART/PMGR devices, and Mistral/Monsoon CPU startup."
+
+# Preserve the tested binary in the workflow artifact for later WSL integration.
+mkdir -p "$LOG_DIR/bin"
+cp "$QEMU" "$LOG_DIR/bin/qemu-system-aarch64"
+ldd "$QEMU" > "$LOG_DIR/bin/ldd.txt" 2>&1 || true
+cat > "$LOG_DIR/bin/README.txt" <<'EOF'
+Asterion experimental D22 / iPhone X QEMU build
+
+This is a Linux aarch64-softmmu QEMU binary containing the D22 iPhone X
+machine and experimental Apple T8015 AIC, S5L UART, PMGR, Mistral and
+Monsoon device/CPU models.
+
+This artifact is for developer testing only. The machine currently uses
+a direct XNU kernelcache loader; it does not emulate the immutable Apple
+BootROM, a complete iBoot chain, USB DFU or a working checkm8 exploit.
+The Apple CPU profiles also still use a generic Cortex-A57 TCG execution
+engine. A successful build is not evidence that iOS boots on this machine.
+
+Runtime dependencies are listed in ldd.txt.
+EOF
+
 echo "D22_QEMU_BUILD_SUCCESS"
 echo "Binary: $QEMU"
+echo "Artifact copy: $LOG_DIR/bin/qemu-system-aarch64"
