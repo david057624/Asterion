@@ -804,6 +804,20 @@ impl AsterionApp {
                 apple_hardware::implemented_component_count(),
                 apple_hardware::REQUIRED_COMPONENTS.len(),
             ));
+            ui.collapsing(
+                format!(
+                    "Known T8015 MMIO map · {} regions (not emulated yet)",
+                    apple_hardware::SOC_MMIO_REGIONS.len(),
+                ),
+                |ui| {
+                    for region in apple_hardware::SOC_MMIO_REGIONS {
+                        ui.label(format!(
+                            "{}  ·  base 0x{:X}  ·  size 0x{:X}",
+                            region.name, region.base, region.size,
+                        ));
+                    }
+                },
+            );
             for component in apple_hardware::REQUIRED_COMPONENTS {
                 ui.horizontal(|ui| {
                     ui.label(muted("NOT IMPLEMENTED"));
