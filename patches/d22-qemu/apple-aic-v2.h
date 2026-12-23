@@ -30,10 +30,17 @@ typedef struct AppleAICState {
     hwaddr mapping_size;
     hwaddr event_mapping_base;
     hwaddr event_mapping_size;
+    hwaddr irq_cfg_base;
+    hwaddr sw_set_base;
+    hwaddr sw_clr_base;
+    hwaddr mask_set_base;
+    hwaddr mask_clr_base;
+    hwaddr hw_state_base;
+    hwaddr layout_end;
     unsigned cpus_cnt;
-    unsigned ipid_cnt;
     unsigned irq_cnt;
     unsigned max_irq;
+    unsigned mask_words;
     qemu_irq *irqs;
     ARMCPU *cpu;
     AppleAICChip chip;
