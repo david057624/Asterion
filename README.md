@@ -70,6 +70,16 @@ The GitHub Actions boot test has captured the iOS 16.5 Home Screen in QEMU. Inte
 
 A separate A11 hardware-emulation effort is planned for the iPhone X / iOS 16.5 target. It requires a dedicated QEMU machine and verified boot, platform-device and USB/DFU models; the current generic `virt` guest cannot run physical-device jailbreaks. See [the A11 hardware-emulation plan](docs/a11-hardware-emulation.md) for scope, milestones and acceptance criteria. This is research work, not a claim that checkm8 or palera1n already works in Asterion.
 
+## A11 device-tree inspection (developer tool)
+
+Asterion includes a read-only inspector for the iPhone X device tree. After extracting an uncompressed flattened device tree from the iOS 16.5 IPSW, run:
+
+```sh
+cargo run --release --bin a11-dtb-inspect -- path/to/DeviceTree.d22ap.im4p > a11-device-tree.json
+```
+
+The report lists the board identity, compatible device identifiers, MMIO register regions and raw interrupt cells. It does not emulate those devices, decrypt firmware, or decompress a compressed device-tree payload. Interrupt-controller-specific decoding is also not yet implemented. The inventory must be checked against the actual D22 image before it is used as the specification for an A11 machine.
+
 ## Signing and jailbreak tools
 
 The Tools page distinguishes physical-device utilities from tools that can run in the HakiOS guest. Existing jailbreaks and signing workflows depend on real Apple hardware, the genuine iOS boot/security environment and, in some cases, Secure Enclave or USB/DFU interactions. They cannot simply be installed into the current generic QEMU guest. Asterion therefore links to official project documentation but does not pretend to install an incompatible tool into a virtual instance.
