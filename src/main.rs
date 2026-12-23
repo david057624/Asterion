@@ -13,6 +13,7 @@ use firmware::{inspect_ipsw, FirmwareInfo};
 use instances::{create_instance, load_instances, save_instance, Instance};
 use std::{
     fs,
+    io::Read,
     path::PathBuf,
     process::Command,
     sync::mpsc::{self, Receiver, Sender},
@@ -812,8 +813,11 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Wr
                 let mut archive = zip::ZipArchive::new(file).context("The IPA is not a valid ZIP archive")?;
                 let plist_name = archive.file_names().find(|name| name.starts_with("Payload/") && name.ends_with(".app/Info.plist"))
                     .map(str::to_owned).ok_or_else(|| anyhow::anyhow!("No Payload/*.app/Info.plist found in this IPA."))?;
-                let plist_file = archive.by_name(&plist_name)?;
-                let _: plist::Value = plist::Value::from_reader(plist_file).context("Invalid app Info.plist")?;
+                let mut plist_file = archive.by_name(&plist_name)?;
+                let mut plist_bytes = Vec::new();
+                plist_file.read_to_end(&mut plist_bytes)?;
+                let _: plist::Value = plist::Value::from_reader(std::io::Cursor::new(plist_bytes))
+                    .context("Invalid app Info.plist")?;
                 let incoming = instance.root_dir().join("Tools").join("Incoming");
                 fs::create_dir_all(&incoming)?;
                 let destination = incoming.join(source.file_name().ok_or_else(|| anyhow::anyhow!("Invalid IPA filename"))?);
