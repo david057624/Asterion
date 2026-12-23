@@ -97,6 +97,16 @@ Asterion now installs a dedicated `apple.t8015-pmgr` QEMU device and maps both w
 **This is a behavioural PMGR register model, not physical power management.** It does not gate clocks, toggle real power rails, sequence the CPU clusters, or implement every undocumented PMGR register. It is intended to let the guest's driver exercise the right address map and basic control protocol while later hardware models are added. Full PMGR semantics and runtime boot behaviour remain unverified.
 
 
+
+### A11 CPU identity and topology profile
+
+The D22 build now registers `apple-mistral` and `apple-monsoon` CPU profile names. Their MIDR values use Apple's documented implementer/part-number encoding: Mistral part 9 and Monsoon part 8. The D22 machine instantiates four Mistral identities and two Monsoon identities with the T8015 device-tree MPIDR affinities (`0x0`–`0x3`, `0x10004`, `0x10005`). The machine's default CPU count is six, and the AIC and virtual timer outputs are wired for all six CPU interfaces.
+
+**This is not yet an Apple CPU core emulator.** Both profiles currently inherit QEMU's Cortex-A57 TCG execution model and feature registers, with the Apple MIDR and DT compatibility identity overlaid. The secondary CPU objects start powered off and remain parked: the D22 loader does not yet provide the T8015 spin-table release protocol, and Apple fast-IPI system registers are not implemented. Consequently the machine currently has a six-CPU *topology description*, not six usable Apple CPU cores or functional SMP. This is deliberately marked partial in the Asterion UI.
+
+Next CPU work is to implement the A11-required system-register behaviour, cluster-specific cache/topology reporting, secondary release mailbox and reset sequencing, then validate secondary boot before enabling SMP in a guest.
+
+
 ## Architecture
 
 The emulator belongs in a separate QEMU backend, not in Rust UI toggles.
