@@ -100,7 +100,7 @@ test -s xnuloader/loader.efi
 
 echo "== Boot Darwin in headless QEMU =="
 ASTERION_VCPUS="$(nproc)"
-(( ASTERION_VCPUS > 8 )) && ASTERION_VCPUS=8
+(( ASTERION_VCPUS > 4 )) && ASTERION_VCPUS=4
 (( ASTERION_VCPUS < 4 )) && ASTERION_VCPUS=4
 echo "QEMU profile: ${ASTERION_VCPUS} vCPUs, 384 MiB TCG translation cache"
 QEMU_SMP="$ASTERION_VCPUS" CMDLINE="cpus=$ASTERION_VCPUS" QEMU_TCG_THREAD=multi QEMU_RAM_GB=7 QEMU_NET=1 qemu/run-darwin.sh 1200 -display none \
