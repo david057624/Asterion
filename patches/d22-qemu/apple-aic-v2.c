@@ -28,7 +28,6 @@
 #define AIC_EVENT                0x0000 /* Separate event MMIO window. */
 
 #define AIC_MAX_IRQ              0x400
-#define AIC_MASK_WORDS           (AIC_MAX_IRQ / 32)
 #define AIC_SW_SET               (AIC2_IRQ_CFG + AIC_MAX_IRQ * 4)
 #define AIC_SW_CLR               (AIC_SW_SET + AIC_MASK_WORDS * 4)
 #define AIC_MASK_SET             (AIC_SW_CLR + AIC_MASK_WORDS * 4)
@@ -39,7 +38,6 @@
 #define AIC_EVENT_TYPE_IRQ       1
 #define AIC_EVENT_IRQ_MASK       0xffff
 #define AIC_EVENT_TYPE_SHIFT     16
-#define AIC_EVENT_DIE_SHIFT      24
 #define AIC_IRQ_WORD(irq)        ((irq) >> 5)
 #define AIC_IRQ_BIT(irq)         (1u << ((irq) & 31))
 
@@ -328,7 +326,7 @@ AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
     assert(prop != NULL && prop->length > 0 && (prop->length % 4) == 0);
     aic->ipid_cnt = prop->length / 4;
     aic->irq_cnt = aic->ipid_cnt * 32;
-    aic->max_irq = ROUND_UP(aic->irq_cnt, 32);
+    aic->max_irq = aic->irq_cnt; /* ipid-mask is a whole number of 32-bit words. */
 
     assert(aic->irq_cnt > 0 && aic->irq_cnt <= AIC_MAX_IRQ);
     assert(aic->mapping_size >= AIC2_LAYOUT_END);
