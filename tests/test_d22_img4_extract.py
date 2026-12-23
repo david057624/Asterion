@@ -2,7 +2,7 @@ import importlib.util
 from pathlib import Path
 import unittest
 
-MODULE_PATH = Path(__file__).with_name("d22-img4-extract.py")
+MODULE_PATH = Path(__file__).resolve().parents[1] / "tools" / "d22-img4-extract.py"
 SPEC = importlib.util.spec_from_file_location("d22_img4_extract", MODULE_PATH)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
