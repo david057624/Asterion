@@ -17,7 +17,7 @@ fn main() -> Result<()> {
 
     let bytes = fs::read(&input)
         .with_context(|| format!("Could not read {}", input.display()))?;
-    let is_standard_fdt = bytes.get(..4) == Some(&[0xd0, 0x0d, 0xfe, 0xed]);
+    let is_standard_fdt = bytes.starts_with(&[0xd0, 0x0d, 0xfe, 0xed]);
 
     let (format, model, compatible, nodes) = if is_standard_fdt {
         let tree = device_tree::parse_embedded_device_tree(&bytes)
