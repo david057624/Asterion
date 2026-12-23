@@ -401,9 +401,10 @@ void apple_aic_fast_ipi_clear(unsigned cpu)
 
 /*
  * A11 implements only SYS_APL_IPI_RR_GLOBAL_EL1. Its target consists of
- * MPIDR Aff0 in bits 7:0 and Aff2 in bits 23:16. RR type 1 retracts a
- * pending request; immediate, deferred and nowake requests are currently
- * delivered immediately as a timing approximation.
+ * RR_GLOBAL encodes target Aff0 in bits 3:0, Aff2 in bits 20:16,
+ * and request type in bits 29:28. RR type 1 retracts a pending request;
+ * immediate, deferred and nowake requests are currently delivered
+ * immediately as a timing approximation.
  */
 void apple_aic_fast_ipi_request(uint64_t request)
 {
