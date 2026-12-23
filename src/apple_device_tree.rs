@@ -46,6 +46,28 @@ pub struct HardwareNode {
     pub interrupt_parent: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phandle: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cluster_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cluster_core_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cluster_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_cpus: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interrupt_cells: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aic_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ipid_mask_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_destinations_hex: Option<String>,
+    /// Complete raw properties, hex encoded to preserve undocumented semantics.
+    pub raw_properties_hex: BTreeMap<String, String>,
 }
 
 /// Parse Apple's native flattened device-tree serialization.
@@ -144,11 +166,33 @@ fn walk(node: &Node, path: &str, output: &mut Vec<HardwareNode>) -> Result<()> {
     let phandle = node.properties.get("phandle")
         .or_else(|| node.properties.get("AAPL,phandle"))
         .map(|v| decode_single_u32(v, "phandle")).transpose()?;
+    let cpu_id = node.properties.get("cpu-id")
+        .map(|v| decode_single_u32(v, "cpu-id")).transpose()?;
+    let cluster_id = node.properties.get("cluster-id")
+        .map(|v| decode_single_u32(v, "cluster-id")).transpose()?;
+    let cluster_core_id = node.properties.get("cluster-core-id")
+        .map(|v| decode_single_u32(v, "cluster-core-id")).transpose()?;
+    let cluster_type = node.properties.get("cluster-type").and_then(|v| decode_string(v));
+    let cpu_state = node.properties.get("state").and_then(|v| decode_string(v));
+    let main_cpus = node.properties.get("#main-cpus")
+        .map(|v| decode_single_u32(v, "#main-cpus")).transpose()?;
+    let interrupt_cells = node.properties.get("#interrupt-cells")
+        .map(|v| decode_single_u32(v, "#interrupt-cells")).transpose()?;
+    let aic_version = node.properties.get("aic-version")
+        .map(|v| decode_single_u32(v, "aic-version")).transpose()?;
+    let ipid_mask_bytes = node.properties.get("ipid-mask").map(Vec::len);
+    let target_destinations_hex = node.properties.get("target-destinations").map(|v| encode_hex(v));
+    let raw_properties_hex = node.properties.iter()
+        .map(|(name, value)| (name.clone(), encode_hex(value)))
+        .collect();
 
     if !compatible.is_empty() || status.is_some() || device_type.is_some()
         || !registers.is_empty() || reg_raw_hex.is_some()
         || !ranges.is_empty() || !interrupts.is_empty()
         || interrupt_parent.is_some() || phandle.is_some()
+        || cpu_id.is_some() || cluster_id.is_some() || cluster_core_id.is_some()
+        || cluster_type.is_some() || cpu_state.is_some() || main_cpus.is_some()
+        || interrupt_cells.is_some() || aic_version.is_some() || ipid_mask_bytes.is_some()
     {
         output.push(HardwareNode {
             path: path.to_owned(),
@@ -161,6 +205,17 @@ fn walk(node: &Node, path: &str, output: &mut Vec<HardwareNode>) -> Result<()> {
             interrupts,
             interrupt_parent,
             phandle,
+            cpu_id,
+            cluster_id,
+            cluster_core_id,
+            cluster_type,
+            cpu_state,
+            main_cpus,
+            interrupt_cells,
+            aic_version,
+            ipid_mask_bytes,
+            target_destinations_hex,
+            raw_properties_hex,
         });
     }
 
