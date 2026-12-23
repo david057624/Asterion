@@ -67,6 +67,16 @@ The inspector handles Apple's native little-endian recursive format (32-byte pro
 
 Synthetic tests cover nested Apple nodes, D22-style 64-bit ranges/registers, 32-bit CPU `reg` values and malformed/truncated input. A first CI boot artifact confirmed the real tree contains mixed `reg` layouts; the initial parser rejected the memory node, and the parser has since been corrected to retain those properties. A successful fresh CI inventory is still required before using it as the board specification. The parser preserves raw interrupt cells and AIC-specific interrupt decoding is still outstanding.
 
+
+### T8015 interrupt-controller correction and first replacement model
+
+The iPhone X's T8015 is identified by the public Linux device-tree binding as `apple,t8015-aic`, which selects **AIC v1**, not AIC v2. The AIC v1 register block has `INFO`, `WHOAMI`, `EVENT`, `TARGET_CPU`, software-pending, mask and hardware-state registers in a single MMIO aperture. AIC v2's `IRQ_CFG` array and separate event aperture are used by later Apple SoCs.
+
+Asterion's first experimental patch had treated the D22 controller as AIC v2. That assumption was wrong for T8015 and also expected a second device-tree register range that the public T8015 binding does not define. The build now uses a separate AIC v1 model instead. It implements the core register layout, target-CPU routing, level-triggered and software-pending IRQs, mask set/clear, read-to-ack event delivery, CPU identity and basic legacy IPI MMIO registers.
+
+**This is still a partial device model.** The D22 QEMU machine currently instantiates only one generic CPU, so the model's CPU routing is only exercised for CPU 0. A11 fast IPIs use Apple-specific system registers that are not yet emulated. FIQ sources, all reset/power interactions and full multicore behaviour are also outstanding. A successful QEMU compile will prove only that the model builds, not that iOS or jailbreak tooling can use it.
+
+
 ## Architecture
 
 The emulator belongs in a separate QEMU backend, not in Rust UI toggles.
