@@ -95,6 +95,29 @@ test -s userland/system.apfs
 
 echo "== Build the per-device loader =="
 xnuloader/mkidentity.sh sysimage/DeviceTree.d22ap.im4p 2>&1 | tee "$ARTIFACT_DIR/identity.log"
+
+echo "== Decode and inventory the actual iPhone X device tree =="
+DT_PAYLOAD="$ARTIFACT_DIR/device-tree.d22ap.lzfse"
+DTB="$ARTIFACT_DIR/device-tree.d22ap.dtb"
+python3 xnuloader/im4p.py sysimage/DeviceTree.d22ap.im4p "$DT_PAYLOAD"
+if command -v lzfse >/dev/null 2>&1; then
+    lzfse -decode -i "$DT_PAYLOAD" -o "$DTB"
+elif python3 -c 'import lzfse' 2>/dev/null; then
+    python3 -c 'import lzfse,sys; open(sys.argv[2],"wb").write(lzfse.decompress(open(sys.argv[1],"rb").read()))' "$DT_PAYLOAD" "$DTB"
+elif [[ -x xnu-deps/host/bin/lzfse ]]; then
+    xnu-deps/host/bin/lzfse -decode -i "$DT_PAYLOAD" -o "$DTB"
+else
+    echo "No usable LZFSE decoder was available after HakiOS identity preparation." >&2
+    exit 1
+fi
+test -s "$DTB"
+(
+    cd "$GITHUB_WORKSPACE"
+    cargo run --manifest-path tools/a11-dtb-inspect/Cargo.toml --release --bin a11-dtb-inspect -- "$DTB"
+) > "$ARTIFACT_DIR/a11-device-tree.json"
+test -s "$ARTIFACT_DIR/a11-device-tree.json"
+echo "D22 device-tree inventory saved to $ARTIFACT_DIR/a11-device-tree.json"
+
 make loader 2>&1 | tee "$ARTIFACT_DIR/loader.log"
 test -s xnuloader/loader.efi
 
