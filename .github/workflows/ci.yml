@@ -97,10 +97,12 @@ jobs:
             libglib2.0-dev libpixman-1-dev libfdt-dev libaio-dev \
             zlib1g-dev libbz2-dev liblzo2-dev libsnappy-dev libzstd-dev
 
-      - name: Validate D22 IPSW extractor
+      - name: Validate D22 firmware tools
         run: |
-          python3 -m py_compile tools/d22-ipsw-extract.py
+          python3 -m py_compile tools/d22-ipsw-extract.py tools/d22-img4-inspect.py tools/d22-img4-extract.py
           python3 tools/d22-ipsw-extract.py --help
+          python3 tools/d22-img4-extract.py --help
+          python3 -m unittest discover -s tests -p 'test_d22_img4_extract.py' -v
 
       - name: Build pinned D22 QEMU and verify machine registration
         run: bash ci/build-d22-qemu.sh
