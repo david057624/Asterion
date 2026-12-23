@@ -118,6 +118,180 @@ machine_path.write_text(machine)
 PY
 echo "Installed and wired both Apple T8015 PMGR windows." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
+# Give the D22 machine Apple MIDR identities and a six-core MPIDR topology.
+# Execution still uses QEMU's Cortex-A57 TCG translator; these CPU profiles do
+# not claim cycle-accurate Mistral/Monsoon microarchitecture emulation.
+python3 - "$SOURCE_DIR/target/arm/cpu64.c" "$SOURCE_DIR/include/hw/arm/d22-idevice.h" "$SOURCE_DIR/hw/arm/t8015-idevice.c" <<'PY'
+from pathlib import Path
+import sys
+
+cpu64_path, machine_header_path, machine_path = map(Path, sys.argv[1:4])
+
+cpu64 = cpu64_path.read_text()
+marker = "static const ARMCPUInfo aarch64_cpus[] = {"
+profiles = """static void aarch64_apple_mistral_initfn(Object *obj)
+{
+    ARMCPU *cpu;
+
+    aarch64_a57_initfn(obj);
+    cpu = ARM_CPU(obj);
+    cpu->dtb_compatible = "apple,mistral";
+    cpu->midr = 0x610f0990;
+}
+
+static void aarch64_apple_monsoon_initfn(Object *obj)
+{
+    ARMCPU *cpu;
+
+    aarch64_a57_initfn(obj);
+    cpu = ARM_CPU(obj);
+    cpu->dtb_compatible = "apple,monsoon";
+    cpu->midr = 0x610f0890;
+}
+
+"""
+if "aarch64_apple_mistral_initfn" not in cpu64:
+    if marker not in cpu64:
+        raise SystemExit("Could not locate the AArch64 CPU model registry")
+    cpu64 = cpu64.replace(marker, profiles + marker, 1)
+registry_old = '''static const ARMCPUInfo aarch64_cpus[] = {
+    { .name = "cortex-a57",         .initfn = aarch64_a57_initfn },'''
+registry_new = '''static const ARMCPUInfo aarch64_cpus[] = {
+    { .name = "apple-mistral",      .initfn = aarch64_apple_mistral_initfn },
+    { .name = "apple-monsoon",      .initfn = aarch64_apple_monsoon_initfn },
+    { .name = "cortex-a57",         .initfn = aarch64_a57_initfn },'''
+if registry_old in cpu64:
+    cpu64 = cpu64.replace(registry_old, registry_new, 1)
+elif registry_new not in cpu64:
+    raise SystemExit("Could not register the Apple CPU identity profiles")
+cpu64_path.write_text(cpu64)
+
+header = machine_header_path.read_text()
+if "ARMCPU *cpus[6];" not in header:
+    header_old = "    ARMCPU *cpu;\n"
+    if header_old not in header:
+        raise SystemExit("Could not locate D22 CPU state field")
+    header = header.replace(header_old, header_old + "    ARMCPU *cpus[6];\n", 1)
+machine_header_path.write_text(header)
+
+machine = machine_path.read_text()
+old_cpu_block = """    // setting up cpu
+    Object *cpuobj = object_new(machine->cpu_type);
+    cpu = ARM_CPU(cpuobj);
+    cs = CPU(cpu);
+    cpudev = DEVICE(cpu);
+
+    sysmem = get_system_memory();
+
+    object_property_set_link(cpuobj, "memory", OBJECT(sysmem),
+                             &error_abort);
+
+    //set secure monitor to false
+    object_property_set_bool(cpuobj, "has_el3", false, NULL);
+    object_property_set_bool(cpuobj, "has_el2", false, NULL);
+    object_property_set_bool(cpuobj, "realized", true, &error_fatal);
+
+    as = cpu_get_address_space(cs, ARMASIdx_NS);
+    object_unref(cpuobj);
+
+    s->cpu = cpu;
+"""
+new_cpu_block = """    // Instantiate the documented T8015 six-core topology. The Apple MIDR
+    // identities are exposed, but instruction execution still uses the
+    // Cortex-A57 TCG implementation until an Apple core model exists.
+    static const uint64_t mpidr[6] = {
+        0x00000000, 0x00000001, 0x00000002, 0x00000003,
+        0x00010004, 0x00010005,
+    };
+    unsigned int cpu_index;
+
+    sysmem = get_system_memory();
+
+    for (cpu_index = 0; cpu_index < 6; cpu_index++) {
+        const char *model = cpu_index < 4
+            ? ARM_CPU_TYPE_NAME("apple-mistral")
+            : ARM_CPU_TYPE_NAME("apple-monsoon");
+        Object *cpuobj = object_new(model);
+        ARMCPU *apple_cpu = ARM_CPU(cpuobj);
+        CPUState *apple_cs = CPU(apple_cpu);
+
+        object_property_set_link(cpuobj, "memory", OBJECT(sysmem),
+                                 &error_abort);
+        object_property_set_int(cpuobj, "mp-affinity", mpidr[cpu_index],
+                                &error_abort);
+        object_property_set_bool(cpuobj, "has_el3", false, NULL);
+        object_property_set_bool(cpuobj, "has_el2", false, NULL);
+        if (cpu_index != 0) {
+            object_property_set_bool(cpuobj, "start-powered-off", true,
+                                     &error_abort);
+        }
+        object_property_set_bool(cpuobj, "realized", true, &error_fatal);
+
+        s->cpus[cpu_index] = apple_cpu;
+        if (cpu_index == 0) {
+            cpu = apple_cpu;
+            cs = apple_cs;
+            cpudev = DEVICE(apple_cpu);
+            as = cpu_get_address_space(cs, ARMASIdx_NS);
+        }
+        object_unref(cpuobj);
+    }
+
+    s->cpu = s->cpus[0];
+"""
+if old_cpu_block in machine:
+    machine = machine.replace(old_cpu_block, new_cpu_block, 1)
+elif new_cpu_block not in machine:
+    raise SystemExit("Could not locate original single-CPU D22 initialization block")
+
+old_timer = """    qdev_connect_gpio_out(cpudev, GTIMER_VIRT, qdev_get_gpio_in(cpudev, ARM_CPU_FIQ));"""
+new_timer = """    for (cpu_index = 0; cpu_index < 6; cpu_index++) {
+        DeviceState *cpu_device = DEVICE(s->cpus[cpu_index]);
+        qdev_connect_gpio_out(cpu_device, GTIMER_VIRT,
+                              qdev_get_gpio_in(cpu_device, ARM_CPU_FIQ));
+    }"""
+if old_timer in machine:
+    machine = machine.replace(old_timer, new_timer, 1)
+elif new_timer not in machine:
+    raise SystemExit("Could not locate D22 virtual timer wiring")
+
+if "mc->default_cpus = 6;" not in machine:
+    marker = '    mc->default_cpu_type = ARM_CPU_TYPE_NAME("cortex-a57");'
+    replacement = '''    mc->default_cpu_type = ARM_CPU_TYPE_NAME("apple-mistral");
+    mc->default_cpus = 6;
+    mc->min_cpus = 6;
+    mc->max_cpus = 6;'''
+    if marker not in machine:
+        raise SystemExit("Could not locate D22 default CPU configuration")
+    machine = machine.replace(marker, replacement, 1)
+machine_path.write_text(machine)
+PY
+
+# Expand the T8015 AIC to all six CPU interfaces.
+python3 - "$SOURCE_DIR/hw/arm/t8015-idevice.c" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+source = source.replace(
+    "create_apple_aic(s->soc_base_pa, 1, node)",
+    "create_apple_aic(s->soc_base_pa, 6, node)",
+    1,
+)
+old = """    qdev_connect_gpio_out(DEVICE(aic), 0, qdev_get_gpio_in(DEVICE(s->cpu), ARM_CPU_FIQ));"""
+new = """    for (unsigned int cpu = 0; cpu < 6; cpu++) {
+        qdev_connect_gpio_out(DEVICE(aic), cpu,
+                              qdev_get_gpio_in(DEVICE(s->cpus[cpu]), ARM_CPU_FIQ));
+    }"""
+if old in source:
+    source = source.replace(old, new, 1)
+elif new not in source:
+    raise SystemExit("Could not locate D22 AIC-to-CPU interrupt wiring")
+path.write_text(source)
+PY
+echo "Installed Apple MIDR CPU identities and six-core T8015 MPIDR topology (secondary CPUs parked)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
 
 # The fork includes a reference to a display header missing from this revision.
 # The display callback is an empty placeholder and the source is not built by meson.
