@@ -59,6 +59,7 @@ pub fn parse(data: &[u8]) -> Result<AppleDeviceTree> {
     let mut node_count = 0usize;
     let root = parse_node(data, &mut cursor, 0, &mut node_count)?;
     ensure!(!root.name.is_empty(), "Apple device-tree root has no name property");
+    ensure!(cursor == data.len(), "Apple device tree has {} trailing bytes", data.len() - cursor);
     Ok(AppleDeviceTree { root })
 }
 
@@ -145,7 +146,8 @@ fn walk(node: &Node, path: &str, output: &mut Vec<HardwareNode>) -> Result<()> {
         .map(|v| decode_single_u32(v, "phandle")).transpose()?;
 
     if !compatible.is_empty() || status.is_some() || device_type.is_some()
-        || !registers.is_empty() || !ranges.is_empty() || !interrupts.is_empty()
+        || !registers.is_empty() || reg_raw_hex.is_some()
+        || !ranges.is_empty() || !interrupts.is_empty()
         || interrupt_parent.is_some() || phandle.is_some()
     {
         output.push(HardwareNode {
@@ -275,18 +277,20 @@ mod tests {
             0x1000_0000u64.to_le_bytes(),
         ].concat();
         let arm_io = node(&[("name", b"arm-io\0"), ("ranges", &ranges)], &[uart]);
+        let cpu = node(&[("name", b"cpu0\0"), ("reg", &val(0))], &[]);
+        let cpus = node(&[("name", b"cpus\0")], &[cpu]);
         let root = node(&[
             ("name", b"device-tree\0"),
             ("model", b"iPhone10,3\0"),
             ("compatible", b"apple,d22\0"),
             ("#address-cells", &val(2)),
             ("#size-cells", &val(2)),
-        ], &[arm_io]);
+        ], &[arm_io, cpus]);
 
         let tree = parse(&root).unwrap();
         assert_eq!(tree.root_strings("model"), vec!["iPhone10,3"]);
         let inventory = tree.hardware_inventory().unwrap();
-        assert_eq!(inventory.len(), 3);
+        assert_eq!(inventory.len(), 4);
         assert_eq!(inventory[0].path, "/device-tree");
         assert_eq!(inventory[0].compatible, vec!["apple,d22"]);
         assert_eq!(inventory[1].path, "/device-tree/arm-io");
@@ -294,6 +298,9 @@ mod tests {
         assert_eq!(inventory[2].path, "/device-tree/arm-io/uart0");
         assert_eq!(inventory[2].registers, vec![RegisterRegion { base: 0x22e6_0000, size: 0x1000 }]);
         assert_eq!(inventory[2].interrupts, vec![42]);
+        assert_eq!(inventory[3].path, "/device-tree/cpus/cpu0");
+        assert!(inventory[3].registers.is_empty());
+        assert_eq!(inventory[3].reg_raw_hex.as_deref(), Some("00000000"));
     }
 
     #[test]
