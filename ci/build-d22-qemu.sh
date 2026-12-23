@@ -536,6 +536,18 @@ if ! grep -Eiq 'd22' "$LOG_DIR/machines.txt"; then
     exit 1
 fi
 
+# Ask QEMU to instantiate the machine class far enough to enumerate its
+# configurable firmware inputs. This is a registration/configuration smoke
+# test only; without real D22 firmware it is not an iOS boot test.
+"$QEMU" -M d22-idevice,help > "$LOG_DIR/d22-machine-properties.txt" 2>&1
+for property in kernelcache devicetree ramdisk trustcache nvram bootargs ram-size; do
+    if ! grep -Fq "$property" "$LOG_DIR/d22-machine-properties.txt"; then
+        echo "D22 machine property is missing: $property" >&2
+        cat "$LOG_DIR/d22-machine-properties.txt" >&2
+        exit 1
+    fi
+done
+
 "$QEMU" -device help | tee "$LOG_DIR/devices.txt"
 for device in apple.aic apple.s5l-uart apple.t8015-pmgr apple.t8015-wdt; do
     if ! grep -Fq "$device" "$LOG_DIR/devices.txt"; then
