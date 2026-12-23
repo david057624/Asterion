@@ -13,6 +13,7 @@
 #include "qemu/timer.h"
 #include "hw/sysbus.h"
 #include "hw/qdev-properties.h"
+#include "hw/qdev-properties-system.h"
 #include "chardev/char-fe.h"
 #include "hw/irq.h"
 #include "hw/char/apple-s5l-uart.h"
