@@ -47,7 +47,7 @@ The integrated HakiOS path currently targets:
 
 Create an iPhone X instance, download iOS 16.5 build 20F66, create the instance, and press **Boot iOS**. Asterion validates the exact IPSW checksum and product identity, prepares the HakiOS system images and the per-instance EFI loader, then launches QEMU in a separate WSLg window. The first boot needs about 12 GiB free in the WSL Linux filesystem; subsequent starts reuse the extracted firmware, APFS images and loader instead of rebuilding them each time.
 
-Asterion uses a conservative maximum of 4 guest CPUs under TCG to avoid Darwin SMP lockup panics and uses multi-threaded TCG with the conservative 384 MiB translated-code cache. The guest retains 7 GiB of RAM. This increases CPU parallelism and gives translated code more cache space, but software emulation remains substantially slower than native hardware virtualization.
+Asterion uses a conservative maximum of 4 guest CPUs under TCG to avoid Darwin SMP lockup panics and uses multi-threaded TCG with the 768 MiB translated-code cache. The guest retains 7 GiB of RAM. This increases CPU parallelism and gives translated code more cache space, but software emulation remains substantially slower than native hardware virtualization.
 
 Asterion enables QEMU's virtual Ethernet connection. When WSLg's PulseAudio socket and QEMU's PulseAudio backend are available, guest audio is routed back to Windows. The QEMU session is configured for up to 24 hours; closing the QEMU window ends it sooner.
 
