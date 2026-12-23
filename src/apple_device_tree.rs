@@ -1,4 +1,4 @@
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -281,7 +281,12 @@ mod tests {
             0x2000_0000u64.to_le_bytes(),
             0x1000_0000u64.to_le_bytes(),
         ].concat();
-        let arm_io = node(&[("name", b"arm-io\0"), ("ranges", &ranges)], &[uart]);
+        let arm_io = node(&[
+            ("name", b"arm-io\0"),
+            ("#address-cells", &val(2)),
+            ("#size-cells", &val(2)),
+            ("ranges", &ranges),
+        ], &[uart]);
         let root = node(&[
             ("name", b"device-tree\0"),
             ("model", b"iPhone10,3\0"),
