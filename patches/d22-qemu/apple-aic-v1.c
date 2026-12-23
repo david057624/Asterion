@@ -66,6 +66,11 @@ static void apple_aic_update(AppleAICState *aic)
             }
         }
 
+        if (cpu < aic->cpus_cnt && aic->ipi_pending && aic->ipi_mask &&
+            (aic->ipi_pending[cpu] & ~aic->ipi_mask[cpu]) != 0) {
+            active = true;
+        }
+
         if (cpu < aic->cpus_cnt && aic->irqs) {
             qemu_set_irq(aic->irqs[cpu], active);
         }
@@ -349,7 +354,8 @@ AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
     aic->ipid_cnt = prop->length / 4;
     aic->irq_cnt = aic->ipid_cnt * 32;
     assert(aic->irq_cnt > 0 && aic->irq_cnt <= AIC_MAX_IRQ);
-    assert(aic->mapping_size >= AIC_HW_STATE + AIC_MASK_WORDS * 4);
+    /* Includes the AIC v1 base register bank and the CPU IPI register bank. */
+    assert(aic->mapping_size >= AIC_CPU_IPI_MASK_CLR(0) + sizeof(uint32_t));
 
     aic->mapping_base = mapping_base;
     aic->cpus_cnt = cpus_cnt;
@@ -362,6 +368,8 @@ AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
 static void apple_aic_realize(DeviceState *dev, Error **errp)
 {
     /* The machine creates the MMIO region and GPIO wiring before mapping it. */
+    (void)dev;
+    (void)errp;
 }
 
 static void reset_apple_aic(DeviceState *dev)
