@@ -58,9 +58,10 @@ be passed to `qemu/run-d22.sh`.
 
 ## Unwrapping IM4P payloads and decoding the device tree
 
-The extractor writes each selected IPSW component as an IM4P container. Use
-Asterion's read-only unwrapping tool to extract the OCTET STRING payload without
-changing or decrypting it:
+The extractor preserves each archive member's raw bytes and uses `.im4p`,
+`.dmg`, and `.trustcache` extensions according to the component type. Use
+Asterion's read-only unwrapping tool only on the IM4P firmware components to
+extract the OCTET STRING payload without changing or decrypting it:
 
 ```sh
 python3 tools/d22-img4-extract.py d22-firmware/devicetree.im4p
