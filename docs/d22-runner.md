@@ -38,3 +38,19 @@ The runner selects six vCPUs, 3 GiB RAM by default, multi-threaded TCG, and a 2 
 This is a direct XNU kernel hand-off. It does not emulate the immutable BootROM, a complete iBoot chain, USB DFU, SEP, or checkm8. The D22 display/DCP callback is still an empty stub, so the runner is serial-console-only. It cannot produce a guest screen or demonstrate 15–30 FPS. A real frame-rate target requires implementing and validating the A11 display controller/DCP path and guest-visible scanout first.
 
 The six CPU profiles currently use the Cortex-A57 TCG execution backend with Apple identity overlays. Multi-threaded TCG is a host performance setting, not cycle-accurate A11 emulation. Actual guest performance must be measured after a successful kernel boot.
+
+## Extracting iPhone X IPSW assets
+
+Use the D22-specific extractor to select the iPhone X `D22AP` BuildIdentity
+(`iPhone10,3` or `iPhone10,6`) and extract its manifest-referenced assets:
+
+```sh
+python3 tools/d22-ipsw-extract.py /path/to/iPhone10,3_16.5_20F66_Restore.ipsw -o d22-firmware
+```
+
+The script inventories the kernelcache, device tree, restore ramdisk and
+trust-cache entries present in that identity. It does not unpack unrelated
+firmware, decrypt IMG4/IM4P payloads, or create a device-specific NVRAM proxy.
+A successful extraction is therefore only the firmware-preparation stage;
+the extracted kernelcache may still need legitimate decryption before it can
+be passed to `qemu/run-d22.sh`.
