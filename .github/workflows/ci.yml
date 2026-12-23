@@ -101,6 +101,7 @@ jobs:
 
       - name: Validate D22 firmware tools
         run: |
+          python3 -m pip install --user lzfse
           python3 -m py_compile tools/d22-ipsw-extract.py tools/d22-img4-inspect.py tools/d22-img4-extract.py
           python3 tools/d22-ipsw-extract.py --help
           python3 tools/d22-img4-extract.py --help
