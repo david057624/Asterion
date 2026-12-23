@@ -98,21 +98,21 @@ set -x
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo; echo "Asterion setup/boot failed (exit $rc). Review the stage logs above."; read -r -p "Press Enter to close this window..."; fi' EXIT
 export DEBIAN_FRONTEND=noninteractive
 ASTERION_STATE="$HOME/.asterion"
-DEPS_MARKER="$ASTERION_STATE/hakios-qemu-dependencies-v1"
+DEPS_MARKER="$ASTERION_STATE/hakios-qemu-dependencies-v2"
 mkdir -p "$ASTERION_STATE"
 echo "Asterion trace: dependency check complete; preparing HakiOS checkout."
 deps_ok=1
-for tool in python3 7z cc git lld-link qemu-system-aarch64 sha256sum; do
+for tool in python3 7z cc git lld-link qemu-system-aarch64 sha256sum websockify; do
   command -v "$tool" >/dev/null 2>&1 || deps_ok=0
 done
 if [ ! -f "$DEPS_MARKER" ] || [ "$deps_ok" -ne 1 ]; then
   echo "Asterion: installing HakiOS/QEMU dependencies (one-time setup)..."
   sudo apt-get update
-  sudo apt-get install -y build-essential clang lld lz4 python3 git make qemu-system-arm qemu-system-gui qemu-efi-aarch64 7zip util-linux curl xz-utils libpulse0
+  sudo apt-get install -y build-essential clang lld lz4 python3 git make qemu-system-arm qemu-system-gui qemu-efi-aarch64 7zip util-linux curl xz-utils libpulse0 novnc websockify
   if ! command -v 7z >/dev/null 2>&1 && command -v 7zz >/dev/null 2>&1; then
     sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
   fi
-  for tool in python3 7z cc git lld-link qemu-system-aarch64 sha256sum; do
+  for tool in python3 7z cc git lld-link qemu-system-aarch64 sha256sum websockify; do
     command -v "$tool" >/dev/null 2>&1 || { echo "Required command missing after installation: $tool" >&2; exit 1; }
   done
   touch "$DEPS_MARKER"
@@ -265,10 +265,17 @@ if [ -n "${{PULSE_SERVER:-}}" ] && find /usr/lib -type f -path '*/qemu/audio-pa.
 else
   echo "No WSLg PulseAudio backend found: guest audio will be silent on the host."
 fi
+# Keep a loopback-only VNC endpoint for noVNC. The browser gateway is the
+# only LAN-facing service; QEMU itself is never exposed directly.
+websockify --web /usr/share/novnc 0.0.0.0:6080 127.0.0.1:5900 > logs/remote-control.log 2>&1 &
+REMOTE_PID=$!
+trap 'kill "$REMOTE_PID" 2>/dev/null || true' EXIT
+sleep 1
+echo "Phone control gateway started on port 6080 (VNC stays on localhost)."
 if env | grep -Eq '^(WAYLAND_DISPLAY|DISPLAY)='; then
-  echo "Using the WSLg graphical display and virtual Ethernet networking."
+  echo "Using WSLg plus a loopback VNC mirror for phone control."
   set +e
-  env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET GDK_BACKEND=x11 QEMU_SMP="$ASTERION_VCPUS" CMDLINE="cpus=$ASTERION_VCPUS" QEMU_TB_MB=768 QEMU_TCG_THREAD=multi QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO="$AUDIO_BACKEND" qemu/run-darwin.sh 86400 -display gtk,zoom-to-fit=on </dev/null 2>&1 | tee logs/qemu.log
+  env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET GDK_BACKEND=x11 QEMU_SMP="$ASTERION_VCPUS" CMDLINE="cpus=$ASTERION_VCPUS" QEMU_TB_MB=768 QEMU_TCG_THREAD=multi QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO="$AUDIO_BACKEND" qemu/run-darwin.sh 86400 -display gtk,zoom-to-fit=on -vnc 127.0.0.1:0 </dev/null 2>&1 | tee logs/qemu.log
   qemu_status=$?
   set -e
 else
