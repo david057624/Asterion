@@ -51,7 +51,7 @@ class Img4ExtractTests(unittest.TestCase):
             self.skipTest("optional lzfse module is not installed")
         original = (b"D22 device-tree test payload " * 128)
         compressed = lzfse.compress(original)
-        self.assertTrue(compressed.startswith((b"bvx1", b"bvx2", b"bvxn", b"bvx$")))
+        self.assertTrue(compressed.startswith((b"bvx-", b"bvx1", b"bvx2", b"bvxn", b"bvx$")))
         self.assertEqual(MODULE.decode_lzfse(compressed), original)
 
     def test_lzfse_requires_stream_signature(self):
