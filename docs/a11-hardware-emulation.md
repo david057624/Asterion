@@ -87,6 +87,16 @@ Asterion now builds a separate `apple.s5l-uart` QEMU device for that node. The i
 **Known limitations:** the model currently has no DMA, exact clock/power-manager coupling, full modem-control implementation, migration state, or hardware-verified baud/timeout timing. The first target is reliable boot/console I/O and guest-visible interrupt behaviour, not a claim of complete UART fidelity. Runtime testing against the actual D22 XNU device tree remains required.
 
 
+
+### T8015 PMGR register model
+
+The public T8015 device tree exposes two PMGR windows: the main PMGR at SoC-relative offset `0x032000000` with size `0x8c000`, and the mini PMGR at `0x035200000` with size `0x84000`. Child power-domain nodes identify 32-bit state registers by their `reg` offset and `label`. The UART and AIC domains are among the named children.
+
+Asterion now installs a dedicated `apple.t8015-pmgr` QEMU device and maps both windows from the device tree. It discovers labelled child power-state registers and implements the public state fields: RESET, AUTO_ENABLE, PS_MIN, PS_ACTUAL, PS_TARGET, DEV_DISABLE, and the sticky clock/power-gated flags. Power-state target writes complete immediately by updating the emulated ACTUAL state to the requested TARGET state, allowing driver polling to proceed.
+
+**This is a behavioural PMGR register model, not physical power management.** It does not gate clocks, toggle real power rails, sequence the CPU clusters, or implement every undocumented PMGR register. It is intended to let the guest's driver exercise the right address map and basic control protocol while later hardware models are added. Full PMGR semantics and runtime boot behaviour remain unverified.
+
+
 ## Architecture
 
 The emulator belongs in a separate QEMU backend, not in Rust UI toggles.
