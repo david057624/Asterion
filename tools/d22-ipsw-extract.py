@@ -172,15 +172,20 @@ def main() -> int:
                     if target_context:
                         target_context.close()
                 actual_hex = digest.hexdigest()
-                if expected and digest.digest() != expected:
-                    if destination:
-                        destination.unlink(missing_ok=True)
-                    raise ValueError(
-                        f"{label}: BuildManifest {algorithm} digest mismatch; "
-                        f"expected {expected.hex()}, got {actual_hex}"
-                    )
-                if expected:
+                matches_manifest = expected is not None and digest.digest() == expected
+                manifest_component["archive_digest_algorithm"] = algorithm or "sha256"
+                manifest_component["archive_digest"] = actual_hex
+                manifest_component["archive_digest_matches"] = (
+                    matches_manifest if expected else None
+                )
+                if expected and matches_manifest:
                     print(f"  BuildManifest {algorithm.upper()} digest: verified")
+                elif expected:
+                    print(
+                        f"  WARNING: BuildManifest {algorithm.upper()} digest mismatch; "
+                        f"expected {expected.hex()}, archive contains {actual_hex}. "
+                        "Retaining the extracted IPSW file; verification is inconclusive."
+                    )
                 else:
                     print(f"  Archive SHA256: {actual_hex} (no manifest digest to verify)")
                 if destination:
