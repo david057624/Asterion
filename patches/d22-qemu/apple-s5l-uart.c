@@ -361,6 +361,7 @@ static void apple_s5l_uart_class_init(ObjectClass *klass, void *data)
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->realize = apple_s5l_uart_realize;
+    dc->user_creatable = true;
     dc->reset = apple_s5l_uart_reset;
     device_class_set_props(dc, apple_s5l_uart_properties);
     (void)data;
