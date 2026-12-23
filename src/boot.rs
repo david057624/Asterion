@@ -277,14 +277,14 @@ echo "For WSL2 NAT, follow the one-time Windows port-forwarding steps in the Ast
 if env | grep -Eq '^(WAYLAND_DISPLAY|DISPLAY)='; then
   echo "Using WSLg plus a loopback VNC mirror for phone control."
   set +e
-  env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET GDK_BACKEND=x11 QEMU_SMP="$ASTERION_VCPUS" CMDLINE="cpus=$ASTERION_VCPUS" QEMU_TB_MB=768 QEMU_TCG_THREAD=multi QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO="$AUDIO_BACKEND" qemu/run-darwin.sh 86400 -display gtk,zoom-to-fit=on -vnc 127.0.0.1:0 </dev/null 2>&1 | tee logs/qemu.log
+  env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET GDK_BACKEND=x11 QEMU_SMP="$ASTERION_VCPUS" CMDLINE="cpus=$ASTERION_VCPUS" QEMU_TB_MB=1536 QEMU_TCG_THREAD=multi QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO="$AUDIO_BACKEND" qemu/run-darwin.sh 86400 -display gtk,zoom-to-fit=on,grab-on-hover=on -vnc 127.0.0.1:0,lossy=on,quality=5 </dev/null 2>&1 | tee logs/qemu.log
   qemu_status=$?
   set -e
 else
   echo "WSLg was not detected; using VNC at 127.0.0.1:5900."
   echo "Virtual Ethernet networking remains enabled; audio output is unavailable in this fallback."
   set +e
-  QEMU_SMP="$ASTERION_VCPUS" CMDLINE="cpus=$ASTERION_VCPUS" QEMU_TB_MB=768 QEMU_TCG_THREAD=multi QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO=none qemu/run-darwin.sh 86400 -display vnc=127.0.0.1:0 </dev/null 2>&1 | tee logs/qemu.log
+  QEMU_SMP="$ASTERION_VCPUS" CMDLINE="cpus=$ASTERION_VCPUS" QEMU_TB_MB=768 QEMU_TCG_THREAD=multi QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO=none qemu/run-darwin.sh 86400 -display vnc=127.0.0.1:0,lossy=on,quality=5 </dev/null 2>&1 | tee logs/qemu.log
   qemu_status=$?
   set -e
 fi
