@@ -15,7 +15,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 TARGET_PRODUCTS = {"iPhone10,3", "iPhone10,6"}
-TARGET_BOARD = "D22AP"
+TARGET_BOARD_PREFIX = "d22"
 COMPONENTS = {
     "KernelCache": ("kernelcache",),
     "DeviceTree": ("devicetree",),
@@ -51,16 +51,25 @@ def main() -> int:
 
             build = manifest.get("ProductBuildVersion", "unknown")
             identities = manifest.get("BuildIdentities", [])
-            matches = []
-            for identity in identities:
-                info = identity.get("Info", {})
-                if (info.get("DeviceClass") == TARGET_BOARD and
-                        info.get("ProductType") in TARGET_PRODUCTS):
-                    matches.append(identity)
+            supported_products = set(manifest.get("SupportedProductTypes", []))
+            if not (supported_products & TARGET_PRODUCTS):
+                raise ValueError(
+                    f"IPSW does not support an iPhone X product "
+                    f"({', '.join(sorted(TARGET_PRODUCTS))}); found "
+                    f"{', '.join(sorted(supported_products)) or 'no product types'}."
+                )
+
+            # ProductType is stored at manifest level. Individual D22 board
+            # names are lowercase (d221ap and d22ap).
+            matches = [
+                identity for identity in identities
+                if str(identity.get("Info", {}).get("DeviceClass", "")).lower()
+                .startswith(TARGET_BOARD_PREFIX)
+            ]
             if not matches:
                 raise ValueError(
-                    f"No {TARGET_BOARD} identity for {', '.join(sorted(TARGET_PRODUCTS))}; "
-                    "this is not an iPhone X IPSW."
+                    f"No D22 board identity found; supported products are "
+                    f"{', '.join(sorted(supported_products))}."
                 )
 
             # Prefer the first restore identity with the full boot component set.
@@ -73,7 +82,8 @@ def main() -> int:
             )
             info = identity.get("Info", {})
             print(f"Build: {build}")
-            print(f"Device: {info.get('ProductType')} / {info.get('DeviceClass')}")
+            print(f"Supported products: {', '.join(sorted(supported_products & TARGET_PRODUCTS))}")
+            print(f"Board: {info.get('DeviceClass')}")
             print(f"Identity: {info.get('Variant', 'unspecified')}")
 
             selected = {}
