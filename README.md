@@ -71,7 +71,7 @@ The launcher also exposes a noVNC browser gateway for the running guest:
 $wslIp = (wsl.exe hostname -I).Trim().Split(' ')[0]
 netsh interface portproxy delete v4tov4 listenaddress=0.0.0.0 listenport=6080 2>$null
 netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport=6080 connectaddress=$wslIp connectport=6080
-New-NetFirewallRule -DisplayName "Asterion phone remote control" -Direction Inbound -Protocol TCP -LocalPort 6080 -Action Allow
+New-NetFirewallRule -DisplayName "Asterion phone remote control" -Direction Inbound -Profile Private -Protocol TCP -LocalPort 6080 -Action Allow
 ```
 
 Find the PC's Wi-Fi IPv4 address with `ipconfig`, then use that address in the phone URL. If the WSL IP changes after a restart, rerun the portproxy commands. This gateway has no login in this experimental version: use it only on a trusted private Wi-Fi network, remove the firewall rule when finished, and never expose port 6080 to the internet.
