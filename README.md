@@ -72,13 +72,25 @@ A separate A11 hardware-emulation effort is planned for the iPhone X / iOS 16.5 
 
 ## A11 device-tree inspection (developer tool)
 
-Asterion includes a read-only inspector for the iPhone X device tree. After extracting an uncompressed flattened device tree from the iOS 16.5 IPSW, run:
+Asterion includes a read-only inspector for the iPhone X device tree. HakiOS extracts `DeviceTree.d22ap.im4p` from the iOS 16.5 IPSW. The IM4P payload is LZFSE-compressed, so decode it before inspecting:
 
 ```sh
-cargo run --release --bin a11-dtb-inspect -- path/to/DeviceTree.d22ap.im4p > a11-device-tree.json
+# Run from the pinned HakiOS checkout after sysimage/unpack.sh.
+python3 xnuloader/im4p.py sysimage/DeviceTree.d22ap.im4p /tmp/device-tree.d22ap.lzfse
+
+if command -v lzfse >/dev/null 2>&1; then
+  lzfse -decode -i /tmp/device-tree.d22ap.lzfse -o /tmp/device-tree.d22ap.dtb
+elif python3 -c 'import lzfse' 2>/dev/null; then
+  python3 -c 'import lzfse; open("/tmp/device-tree.d22ap.dtb","wb").write(lzfse.decompress(open("/tmp/device-tree.d22ap.lzfse","rb").read()))'
+else
+  xnu-deps/host/bin/lzfse -decode -i /tmp/device-tree.d22ap.lzfse -o /tmp/device-tree.d22ap.dtb
+fi
+
+# Run from the Asterion repository root.
+cargo run --manifest-path tools/a11-dtb-inspect/Cargo.toml --release --bin a11-dtb-inspect -- /tmp/device-tree.d22ap.dtb > a11-device-tree.json
 ```
 
-The report lists the board identity, compatible device identifiers, MMIO register regions and raw interrupt cells. It does not emulate those devices, decrypt firmware, or decompress a compressed device-tree payload. Interrupt-controller-specific decoding is also not yet implemented. The inventory must be checked against the actual D22 image before it is used as the specification for an A11 machine.
+The report lists the board identity, compatible device identifiers, MMIO register regions and raw interrupt cells. It does not emulate those devices or decrypt firmware. Interrupt-controller-specific decoding is not yet implemented. The CI boot job now performs this extraction and attaches `a11-device-tree.json` to its logs artifact, so the hardware inventory can be reviewed against the actual D22 image.
 
 ## Signing and jailbreak tools
 
