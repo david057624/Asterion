@@ -361,6 +361,8 @@ static void apple_aic_set_irq(void *opaque, int irq, int level)
     apple_aic_update(aic);
 }
 
+static void apple_aic_fast_ipi_timeout(void *opaque);
+
 static void init_apple_aic(Object *opaque)
 {
     AppleAICState *aic = APPLE_AIC(opaque);
