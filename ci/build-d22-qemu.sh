@@ -54,7 +54,7 @@ apple_line = "softmmu_ss.add(files('apple-s5l-uart.c'))"
 if apple_line not in meson:
     if source_line not in meson:
         raise SystemExit("Could not locate the Exynos UART source registration")
-    meson = meson.replace(source_line, source_line + "\\n" + apple_line, 1)
+    meson = meson.replace(source_line, source_line + "\n" + apple_line, 1)
 meson_path.write_text(meson)
 
 machine_path = Path(sys.argv[2])
