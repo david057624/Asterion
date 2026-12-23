@@ -17,11 +17,18 @@ from pathlib import Path, PurePosixPath
 TARGET_PRODUCTS = {"iPhone10,3", "iPhone10,6"}
 TARGET_BOARD_PREFIX = "d22"
 COMPONENTS = {
-    "KernelCache": ("kernelcache",),
-    "DeviceTree": ("devicetree",),
-    "RestoreRamDisk": ("restore-ramdisk",),
-    "StaticTrustCache": ("trustcache",),
-    "TrustCache": ("trustcache",),
+    "KernelCache": "kernelcache",
+    "RestoreKernelCache": "restore-kernelcache",
+    "DeviceTree": "devicetree",
+    "RestoreDeviceTree": "restore-devicetree",
+    "RestoreRamDisk": "restore-ramdisk",
+    "iBoot": "iboot",
+    "SEP": "sep-firmware",
+    "RestoreSEP": "restore-sep-firmware",
+    "StaticTrustCache": "static-trustcache",
+    "RestoreTrustCache": "restore-trustcache",
+    "Cryptex1,AppTrustCache": "cryptex-app-trustcache",
+    "Cryptex1,SystemTrustCache": "cryptex-system-trustcache",
 }
 
 
@@ -88,13 +95,13 @@ def main() -> int:
 
             selected = {}
             component_manifest = identity.get("Manifest", {})
-            for key, names in COMPONENTS.items():
+            for key, label in COMPONENTS.items():
                 entry = component_manifest.get(key)
                 if not isinstance(entry, dict):
                     continue
                 path = entry.get("Info", {}).get("Path")
                 if path:
-                    selected.setdefault(names[0], safe_member_path(path))
+                    selected.setdefault(label, safe_member_path(path))
 
             if not selected:
                 raise ValueError("Selected D22AP identity contains no recognised boot assets")
