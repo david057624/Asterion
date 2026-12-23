@@ -65,7 +65,7 @@ The inspector handles Apple's native little-endian recursive format (32-byte pro
 - MMIO `reg` base/size tuples using parent address/size-cell values;
 - raw `ranges`, interrupt cells, status, interrupt-parent and phandle values.
 
-Synthetic tests cover nested Apple nodes, D22-style 64-bit ranges/registers, 32-bit CPU `reg` values and malformed/truncated input. A first CI boot artifact confirmed the real tree contains mixed `reg` layouts; the initial parser rejected the memory node, and the parser has since been corrected to retain those properties. A successful fresh CI inventory is still required before using it as the board specification. Apple AIC-specific interrupt decoding is not implemented yet.
+Synthetic tests cover nested Apple nodes, D22-style 64-bit ranges/registers, 32-bit CPU `reg` values and malformed/truncated input. A first CI boot artifact confirmed the real tree contains mixed `reg` layouts; the initial parser rejected the memory node, and the parser has since been corrected to retain those properties. A successful fresh CI inventory is still required before using it as the board specification. The parser preserves raw interrupt cells and AIC-specific interrupt decoding is still outstanding.
 
 ## Architecture
 
