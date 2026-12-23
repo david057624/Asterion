@@ -252,7 +252,7 @@ echo
 echo "Asterion: launching Darwin 16.5 in QEMU."
 # Use WSL-assigned CPUs, capped at eight to avoid oversubscribing the host.
 ASTERION_VCPUS="$(nproc)"
-if [ "$ASTERION_VCPUS" -gt 8 ]; then ASTERION_VCPUS=8; fi
+if [ "$ASTERION_VCPUS" -gt 4 ]; then ASTERION_VCPUS=4; fi
 if [ "$ASTERION_VCPUS" -lt 4 ]; then ASTERION_VCPUS=4; fi
 echo "Asterion: using $ASTERION_VCPUS guest CPUs and the conservative 384 MiB TCG translation cache."
 echo "This session can run for up to 24 hours. Close the QEMU window to end it sooner."
