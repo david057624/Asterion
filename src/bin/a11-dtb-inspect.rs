@@ -45,7 +45,7 @@ fn main() -> Result<()> {
 
     let node_count = nodes.as_array().map(Vec::len).unwrap_or(0);
     let cpu_topology = nodes.as_array().into_iter().flatten()
-        .filter(|node| node["device_type"] == "cpu")
+        .filter(|node| node["device_type"].as_str() == Some("cpu"))
         .map(|node| json!({
             "path": node["path"],
             "compatible": node["compatible"],
@@ -57,7 +57,7 @@ fn main() -> Result<()> {
         }))
         .collect::<Vec<_>>();
     let interrupt_controller = nodes.as_array().into_iter().flatten()
-        .find(|node| node["interrupt_cells"].is_number());
+        .find(|node| node["interrupt_cells"].is_number()).cloned();
     let report = json!({
         "source": input.file_name().and_then(|name| name.to_str()).unwrap_or("device-tree"),
         "format": format,
