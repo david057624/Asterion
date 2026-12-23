@@ -35,6 +35,7 @@ typedef struct AppleAICState {
     unsigned irq_cnt;
     unsigned max_irq;
     qemu_irq *irqs;
+    ARMCPU *cpu;
     AppleAICChip chip;
     uint32_t config;
     uint32_t *irq_cfg;
