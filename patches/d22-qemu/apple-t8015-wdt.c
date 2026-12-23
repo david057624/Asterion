@@ -51,9 +51,9 @@ struct AppleT8015WdtState {
     MemoryRegion iomem;
     qemu_irq irq;
     QEMUTimer *bark_timer;
-    QEMUTimer *bite_timer;
+    QEMUTimer *bite_timer[3];
     AppleT8015WdtTimerContext bark_context;
-    AppleT8015WdtTimerContext bite_context;
+    AppleT8015WdtTimerContext bite_context[3];
     uint32_t current_base[3];
     int64_t current_start_ns[3];
     uint32_t bite_time[3];
@@ -136,8 +136,8 @@ static void apple_wdt_rearm(AppleT8015WdtState *s, unsigned index)
     if (index == 0 && s->bark_timer) {
         timer_del(s->bark_timer);
     }
-    if (s->bite_timer) {
-        timer_del(s->bite_timer);
+    if (s->bite_timer[index]) {
+        timer_del(s->bite_timer[index]);
     }
 
     current = apple_wdt_current_time(s, index);
@@ -159,7 +159,7 @@ static void apple_wdt_rearm(AppleT8015WdtState *s, unsigned index)
         uint64_t remaining = s->bite_time[index] > current
             ? (uint64_t)s->bite_time[index] - current : 0;
         int64_t delay = remaining ? apple_wdt_ticks_to_ns(remaining) : 1;
-        timer_mod_ns(s->bite_timer, now + delay);
+        timer_mod_ns(s->bite_timer[index], now + delay);
     }
 }
 
@@ -286,7 +286,7 @@ static void apple_wdt_reset(DeviceState *dev)
     unsigned index;
 
     for (index = 0; index < 3; index++) {
-        timer_del(s->bite_timer);
+        timer_del(s->bite_timer[index]);
         s->current_base[index] = 0;
         s->current_start_ns[index] =
             qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -312,18 +312,25 @@ static void apple_wdt_init(Object *obj)
     sysbus_init_irq(bus, &s->irq);
 
     s->bark_context = (AppleT8015WdtTimerContext){ .wdt = s, .index = 0, .bark = true };
-    s->bite_context = (AppleT8015WdtTimerContext){ .wdt = s, .index = 1, .bark = false };
     s->bark_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, apple_wdt_bark_expired,
                                  &s->bark_context);
-    s->bite_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, apple_wdt_bite_expired,
-                                 &s->bite_context);
+    for (unsigned index = 0; index < 3; index++) {
+        s->bite_context[index] = (AppleT8015WdtTimerContext){
+            .wdt = s, .index = index, .bark = false
+        };
+        s->bite_timer[index] = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                            apple_wdt_bite_expired,
+                                            &s->bite_context[index]);
+    }
 }
 
 static void apple_wdt_finalize(Object *obj)
 {
     AppleT8015WdtState *s = APPLE_T8015_WDT(obj);
     timer_free(s->bark_timer);
-    timer_free(s->bite_timer);
+    for (unsigned index = 0; index < 3; index++) {
+        timer_free(s->bite_timer[index]);
+    }
 }
 
 static void apple_wdt_class_init(ObjectClass *klass, void *data)
