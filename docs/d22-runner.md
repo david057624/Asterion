@@ -72,10 +72,26 @@ For the D22 device tree, the payload begins with the LZFSE stream signature
 ```sh
 python3 -m pip install lzfse
 python3 tools/d22-img4-extract.py d22-firmware/devicetree.img4 --lzfse
+python3 tools/d22-img4-extract.py d22-firmware/kernelcache.img4 --lzfse
 ```
 
-This produces `devicetree.img4.decoded`, which can then be passed to the
-existing device-tree inspector. The same unwrapping command can inspect other
-IM4P payloads, but `--lzfse` should only be used when the payload has a
-recognised LZFSE stream signature. This operation does not decrypt encrypted
+This produces `devicetree.img4.decoded` and `kernelcache.img4.decoded`.
+Pass the decoded device tree to the existing inspector:
+
+```sh
+cargo run --manifest-path tools/a11-dtb-inspect/Cargo.toml --release --bin a11-dtb-inspect -- d22-firmware/devicetree.img4.decoded > d22-firmware/device-tree.json
+```
+
+Then inspect the decoded kernelcache header:
+
+```sh
+file d22-firmware/kernelcache.img4.decoded
+xxd -l 16 d22-firmware/kernelcache.img4.decoded
+```
+
+If the kernelcache decodes to a valid 64-bit Mach-O, it may already be in
+loadable plaintext form; confirm this from the actual output rather than
+assuming that every IM4P component needs the same decryption treatment. The
+same unwrapping command can inspect other IM4P payloads, but `--lzfse`
+should only be used when the payload has a recognised LZFSE stream signature. This operation does not decrypt encrypted
 firmware, personalize it, or validate its Apple signature.
