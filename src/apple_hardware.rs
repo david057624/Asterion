@@ -100,9 +100,10 @@ pub const REQUIRED_COMPONENTS: [&str; 15] = [
 
 /// The D22 QEMU tree now contains a partial AIC v1 model. It supports the
 /// basic MMIO IRQ path but is not yet validated with an iOS guest or multicore.
-pub const PARTIAL_COMPONENTS: [&str; 2] = [
+pub const PARTIAL_COMPONENTS: [&str; 3] = [
     "Apple interrupt controller (AIC), timers and SMP release",
     "Apple S5L UART console and interrupt controller",
+    "Power manager (PMGR), GPIO and watchdog",
 ];
 
 pub const fn is_partial_component(name: &str) -> bool {
@@ -186,6 +187,7 @@ mod tests {
             "Apple interrupt controller (AIC), timers and SMP release"
         ));
         assert!(is_partial_component("Apple S5L UART console and interrupt controller"));
+        assert!(is_partial_component("Power manager (PMGR), GPIO and watchdog"));
         assert!(!is_partial_component("USB device controller and DFU protocol"));
         assert_eq!(implemented_component_count(), 0);
         assert!(!T8015_MACHINE_IMPLEMENTED);
