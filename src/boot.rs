@@ -244,7 +244,7 @@ fi
 if env | grep -Eq '^(WAYLAND_DISPLAY|DISPLAY)='; then
   echo "Using the WSLg graphical display and virtual Ethernet networking."
   set +e
-  QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO="$AUDIO_BACKEND" qemu/run-darwin.sh 86400 -display gtk </dev/null 2>&1 | tee logs/qemu.log
+  GDK_BACKEND=x11 WAYLAND_DISPLAY= QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO="$AUDIO_BACKEND" qemu/run-darwin.sh 86400 -display gtk </dev/null 2>&1 | tee logs/qemu.log
   qemu_status=$?
   set -e
 else
