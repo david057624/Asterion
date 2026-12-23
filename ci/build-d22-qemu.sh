@@ -26,6 +26,15 @@ actual="$(git -C "$SOURCE_DIR" rev-parse HEAD)"
 test "$actual" = "$PINNED_COMMIT"
 git -C "$SOURCE_DIR" submodule status > "$LOG_DIR/submodules-before.txt"
 
+# Apply Asterion's GPL-3.0-or-later AIC v1 implementation only to the
+# disposable upstream source checkout used by this build. The main Asterion
+# repository keeps the replacement as a patch file, not a bundled QEMU fork.
+install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-aic-v1.c" \
+    "$SOURCE_DIR/hw/arm/apple-aic.c"
+install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-aic-v1.h" \
+    "$SOURCE_DIR/include/hw/arm/apple-aic.h"
+echo "Applied Asterion Apple AIC v1 patch." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
 # The fork includes a reference to a display header missing from this revision.
 # The display callback is an empty placeholder and the source is not built by meson.
 if [[ ! -f "$SOURCE_DIR/include/hw/display/d22-display.h" ]]; then
