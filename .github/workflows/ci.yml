@@ -36,6 +36,7 @@ jobs:
               - 'src/apple_device_tree.rs'
               - 'tools/a11-dtb-inspect/**'
               - 'ci/build-d22-qemu.sh'
+              - 'patches/d22-qemu/**'
               - 'docs/a11-hardware-emulation.md'
               - '.github/workflows/ci.yml'
 
