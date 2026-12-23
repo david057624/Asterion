@@ -150,6 +150,7 @@ static void apple_pmgr_class_init(ObjectClass *klass, void *data)
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->reset = apple_pmgr_reset;
+    dc->user_creatable = true;
     (void)data;
 }
 
