@@ -510,6 +510,7 @@ xnu_path, machine_path = map(Path, sys.argv[1:3])
 xnu = xnu_path.read_text()
 xnu = xnu.replace("    gchar *macho_hdr = data;\n", "    gchar *macho_hdr = NULL;\n    gsize macho_offset;\n", 1)
 old = """    g_file_get_contents(info->kernel_filename, &data, &len, NULL);
+    gchar *macho_hdr = data;
     if(len <= 0) { exit(0); }
     while (*(uint32_t *)data != 0xFEEDFACF) {
         data += 0x4;
@@ -519,7 +520,9 @@ old = """    g_file_get_contents(info->kernel_filename, &data, &len, NULL);
         fprintf(stderr, "[!] invalid file format\\n");
         return -1;
     }"""
-new = """    if (info->kernel_filename == NULL ||
+new = """    gchar *macho_hdr = NULL;
+    gsize macho_offset;
+    if (info->kernel_filename == NULL ||
         !g_file_get_contents(info->kernel_filename, &data, &len, NULL) ||
         len < sizeof(struct mach_header_64)) {
         error_report("D22: kernelcache is missing, unreadable, or truncated");
