@@ -175,6 +175,8 @@ if "ARMCPU *cpus[6];" not in header:
 machine_header_path.write_text(header)
 
 machine = machine_path.read_text()
+machine = machine.replace("    ARMCPU *cpu;\\n", "", 1)
+machine = machine.replace("    DeviceState *cpudev;\\n", "", 1)
 old_cpu_block = """    // setting up cpu
     Object *cpuobj = object_new(machine->cpu_type);
     cpu = ARM_CPU(cpuobj);
@@ -229,9 +231,7 @@ new_cpu_block = """    // Instantiate the documented T8015 six-core topology. Th
 
         s->cpus[cpu_index] = apple_cpu;
         if (cpu_index == 0) {
-            cpu = apple_cpu;
             cs = apple_cs;
-            cpudev = DEVICE(apple_cpu);
             as = cpu_get_address_space(cs, ARMASIdx_NS);
         }
         object_unref(cpuobj);
