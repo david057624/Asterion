@@ -118,6 +118,48 @@ machine_path.write_text(machine)
 PY
 echo "Installed and wired both Apple T8015 PMGR windows." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
+# Install the T8015 three-channel watchdog with its WD0 bark interrupt.
+install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-t8015-wdt.c" \
+    "$SOURCE_DIR/hw/misc/apple-t8015-wdt.c"
+install -D -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-t8015-wdt.h" \
+    "$SOURCE_DIR/include/hw/misc/apple-t8015-wdt.h"
+
+python3 - "$SOURCE_DIR/hw/misc/meson.build" "$SOURCE_DIR/hw/arm/t8015-idevice.c" <<'PY'
+from pathlib import Path
+import sys
+
+meson_path = Path(sys.argv[1])
+meson = meson_path.read_text()
+apple_line = "softmmu_ss.add(files('apple-t8015-wdt.c'))"
+if apple_line not in meson:
+    marker = "softmmu_ss.add(files('apple-pmgr.c'))"
+    if marker not in meson:
+        raise SystemExit("Could not locate Apple PMGR registration in hw/misc/meson.build")
+    meson = meson.replace(marker, marker + "\n" + apple_line, 1)
+meson_path.write_text(meson)
+
+machine_path = Path(sys.argv[2])
+machine = machine_path.read_text()
+include_line = '#include "hw/misc/apple-t8015-wdt.h"'
+if include_line not in machine:
+    marker = '#include "hw/misc/apple-pmgr.h"'
+    if marker not in machine:
+        raise SystemExit("Could not locate Apple PMGR include in D22 machine")
+    machine = machine.replace(marker, marker + "\n" + include_line, 1)
+
+call = """    apple_t8015_wdt_create(s->soc_base_pa,
+        arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io/wdt"),
+        qdev_get_gpio_in(DEVICE(s->peripherals.aic), 172));"""
+if "apple_t8015_wdt_create(" not in machine:
+    marker = """    apple_pmgr_create(s->soc_base_pa,
+        arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io/pmgr_mini"));"""
+    if marker not in machine:
+        raise SystemExit("Could not locate second T8015 PMGR mapping in D22 machine")
+    machine = machine.replace(marker, marker + "\n" + call, 1)
+machine_path.write_text(machine)
+PY
+echo "Installed and wired Apple T8015 watchdog WD0/WD1/WD2 with AIC IRQ 172." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
 # Give the D22 machine Apple MIDR identities and a six-core MPIDR topology.
 # Execution still uses QEMU's Cortex-A57 TCG translator; these CPU profiles do
 # not claim cycle-accurate Mistral/Monsoon microarchitecture emulation.
@@ -485,7 +527,7 @@ if ! grep -Eiq 'd22' "$LOG_DIR/machines.txt"; then
 fi
 
 "$QEMU" -device help | tee "$LOG_DIR/devices.txt"
-for device in apple.aic apple.s5l-uart apple.t8015-pmgr; do
+for device in apple.aic apple.s5l-uart apple.t8015-pmgr apple.t8015-wdt; do
     if ! grep -Fq "$device" "$LOG_DIR/devices.txt"; then
         echo "The built QEMU binary did not register required Apple device: $device" >&2
         exit 1
@@ -515,7 +557,7 @@ for cpu in apple-mistral apple-monsoon; do
     fi
 done
 
-echo "Verified D22 machine, Apple AIC/S5L UART/PMGR devices, and Mistral/Monsoon CPU startup."
+echo "Verified D22 machine, Apple AIC/S5L UART/PMGR/watchdog devices, and Mistral/Monsoon CPU startup."
 
 # Preserve the tested binary in the workflow artifact for later WSL integration.
 mkdir -p "$LOG_DIR/bin"
