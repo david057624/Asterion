@@ -606,9 +606,6 @@ static void apple_aic_finalize(Object *obj)
     if (t8015_aic == aic) {
         t8015_aic = NULL;
     }
-    if (aic->chip.iomem) {
-        memory_region_destroy(aic->chip.iomem);
-    }
     g_free(aic->fast_ipi_timers);
     g_free(aic->fast_ipi_timer_contexts);
     g_free(aic->fast_ipi_nowake);
