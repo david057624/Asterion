@@ -161,6 +161,23 @@ static void aarch64_apple_ipi_global_write(CPUARMState *env,
     apple_aic_fast_ipi_request(value);
 }
 
+static uint64_t aarch64_apple_ipi_countdown_read(CPUARMState *env,
+                                                  const ARMCPRegInfo *ri)
+{
+    (void)env;
+    (void)ri;
+    return apple_aic_fast_ipi_countdown_read();
+}
+
+static void aarch64_apple_ipi_countdown_write(CPUARMState *env,
+                                               const ARMCPRegInfo *ri,
+                                               uint64_t value)
+{
+    (void)env;
+    (void)ri;
+    apple_aic_fast_ipi_countdown_write(value);
+}
+
 static const ARMCPRegInfo apple_a11_cp_reginfo[] = {
     /* A11 has the GLOBAL fast-IPI register; LOCAL is not implemented. */
     { .name = "SYS_APL_IPI_RR_GLOBAL_EL1", .state = ARM_CP_STATE_AA64,
@@ -172,6 +189,11 @@ static const ARMCPRegInfo apple_a11_cp_reginfo[] = {
       .access = PL1_RW, .type = ARM_CP_NO_RAW,
       .readfn = aarch64_apple_ipi_status_read,
       .writefn = aarch64_apple_ipi_status_write },
+    { .name = "SYS_APL_IPI_CR_EL1", .state = ARM_CP_STATE_AA64,
+      .opc0 = 3, .opc1 = 5, .crn = 15, .crm = 3, .opc2 = 1,
+      .access = PL1_RW, .type = ARM_CP_NO_RAW,
+      .readfn = aarch64_apple_ipi_countdown_read,
+      .writefn = aarch64_apple_ipi_countdown_write },
     REGINFO_SENTINEL
 };
 
