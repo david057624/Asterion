@@ -67,6 +67,8 @@ This is not a complete iPhone emulator. It does not emulate an Apple A-series So
 The GitHub Actions boot test has captured the iOS 16.5 Home Screen in QEMU. Interactive app coverage and long-session stability still need testing on end-user Windows/WSL2 installations.
 
 ## Experimental iPhone X hardware emulation
+Asterion also has an experimental, isolated D22 QEMU build path and a preliminary AIC v2 controller patch. The patch maps both AIC register windows from the iPhone X tree, but remains single-CPU and is not yet validated against XNU or physical hardware. It is an engineering milestone, not a working iPhone emulator or jailbreak implementation.
+
 
 A separate A11 hardware-emulation effort is planned for the iPhone X / iOS 16.5 target. It requires a dedicated QEMU machine and verified boot, platform-device and USB/DFU models; the current generic `virt` guest cannot run physical-device jailbreaks. See [the A11 hardware-emulation plan](docs/a11-hardware-emulation.md) for scope, milestones and acceptance criteria. This is research work, not a claim that checkm8 or palera1n already works in Asterion.
 
