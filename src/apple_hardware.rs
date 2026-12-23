@@ -80,12 +80,14 @@ pub const SOC_MMIO_REGIONS: [MmioRegion; 15] = [
 
 /// Apple-platform components that need QEMU device models or verified boot
 /// behaviour before Asterion can claim it emulates an iPhone X.
-pub const REQUIRED_COMPONENTS: [&str; 15] = [
+pub const REQUIRED_COMPONENTS: [&str; 17] = [
     "A11 CPU model and Apple-specific system registers",
     "T8015 memory map, interconnect and DRAM controller",
     "BootROM / early boot and iBoot hand-off",
     "Apple interrupt controller (AIC), timers and SMP release",
-    "Power manager (PMGR), GPIO and watchdog",
+    "Power manager (PMGR)",
+    "Apple watchdog counters, bark interrupt and reset paths",
+    "GPIO and pin control",
     "T8015 I2C and SPMI controllers",
     "USB device controller and DFU protocol",
     "NVMe / ANS storage controller",
@@ -100,11 +102,12 @@ pub const REQUIRED_COMPONENTS: [&str; 15] = [
 
 /// The D22 QEMU tree now contains a partial AIC v1 model. It supports the
 /// basic MMIO IRQ path but is not yet validated with an iOS guest or multicore.
-pub const PARTIAL_COMPONENTS: [&str; 4] = [
+pub const PARTIAL_COMPONENTS: [&str; 5] = [
     "A11 CPU model and Apple-specific system registers",
     "Apple interrupt controller (AIC), timers and SMP release",
     "Apple S5L UART console and interrupt controller",
-    "Power manager (PMGR), GPIO and watchdog",
+    "Power manager (PMGR)",
+    "Apple watchdog counters, bark interrupt and reset paths",
 ];
 
 pub const fn is_partial_component(name: &str) -> bool {
@@ -179,7 +182,7 @@ mod tests {
         assert!(!T8015_MACHINE_IMPLEMENTED);
         assert!(!jailbreak_backend_ready());
         assert_eq!(implemented_component_count(), 0);
-        assert_eq!(REQUIRED_COMPONENTS.len(), 15);
+        assert_eq!(REQUIRED_COMPONENTS.len(), 17);
     }
 
     #[test]
@@ -189,7 +192,9 @@ mod tests {
             "Apple interrupt controller (AIC), timers and SMP release"
         ));
         assert!(is_partial_component("Apple S5L UART console and interrupt controller"));
-        assert!(is_partial_component("Power manager (PMGR), GPIO and watchdog"));
+        assert!(is_partial_component("Power manager (PMGR)"));
+        assert!(is_partial_component("Apple watchdog counters, bark interrupt and reset paths"));
+        assert!(!is_partial_component("GPIO and pin control"));
         assert!(!is_partial_component("USB device controller and DFU protocol"));
         assert_eq!(implemented_component_count(), 0);
         assert!(!T8015_MACHINE_IMPLEMENTED);
