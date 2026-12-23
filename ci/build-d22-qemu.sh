@@ -426,8 +426,23 @@ for cpu in apple-mistral apple-monsoon; do
         echo "The built QEMU binary did not register required Apple CPU profile: $cpu" >&2
         exit 1
     fi
+
+    # Instantiate the CPU under QEMU's ARM virtual board while paused. This
+    # catches invalid CPU class registration and duplicate/bad sysreg tables.
+    set +e
+    timeout --signal=TERM 2s "$QEMU" \
+        -M virt -cpu "$cpu" -smp 1 -m 128M -S \
+        -display none -serial none -monitor none -nodefaults \
+        >"$LOG_DIR/cpu-${cpu}-smoke.log" 2>&1
+    smoke_status=$?
+    set -e
+    if [ "$smoke_status" -ne 124 ] && [ "$smoke_status" -ne 137 ]; then
+        echo "QEMU CPU startup smoke test failed for $cpu (exit $smoke_status)." >&2
+        cat "$LOG_DIR/cpu-${cpu}-smoke.log" >&2
+        exit 1
+    fi
 done
 
-echo "Verified D22 machine, Apple AIC/S5L UART/PMGR devices, and Mistral/Monsoon CPU profiles."
+echo "Verified D22 machine, Apple AIC/S5L UART/PMGR devices, and Mistral/Monsoon CPU startup."
 echo "D22_QEMU_BUILD_SUCCESS"
 echo "Binary: $QEMU"
