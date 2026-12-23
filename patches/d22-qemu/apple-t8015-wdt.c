@@ -12,7 +12,6 @@
 #include "qemu/module.h"
 #include "qemu/bswap.h"
 #include "qemu/timer.h"
-#include "qemu/host-utils.h"
 #include "qapi/error.h"
 #include "hw/sysbus.h"
 #include "hw/arm/xnu.h"
