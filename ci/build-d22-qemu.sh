@@ -10,6 +10,8 @@ readonly BUILD_DIR="${RUNNER_TEMP:-/tmp}/asterion-d22-qemu-build"
 readonly LOG_DIR="${GITHUB_WORKSPACE:-$PWD}/d22-qemu-logs"
 
 mkdir -p "$LOG_DIR"
+bash -n "$GITHUB_WORKSPACE/qemu/run-d22.sh"
+bash "$GITHUB_WORKSPACE/qemu/run-d22.sh" --help > "$LOG_DIR/d22-runner-help.txt"
 {
     echo "D22 QEMU upstream: $REPO_URL"
     echo "Pinned commit: $PINNED_COMMIT"
