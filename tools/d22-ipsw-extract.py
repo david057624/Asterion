@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Inventory and extract iPhone X (D22AP) boot assets from an IPSW.
+
+This does not decrypt IMG4/IM4P firmware or generate device-specific NVRAM.
+It selects the matching BuildIdentity from BuildManifest.plist and extracts
+only manifest-referenced files, without unpacking the entire IPSW.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import plistlib
+import sys
+import zipfile
+from pathlib import Path, PurePosixPath
+
+TARGET_PRODUCTS = {"iPhone10,3", "iPhone10,6"}
+TARGET_BOARD = "D22AP"
+COMPONENTS = {
+    "KernelCache": ("kernelcache",),
+    "DeviceTree": ("devicetree",),
+    "RestoreRamDisk": ("restore-ramdisk",),
+    "StaticTrustCache": ("trustcache",),
+    "TrustCache": ("trustcache",),
+}
+
+
+def safe_member_path(value: str) -> str:
+    path = PurePosixPath(value)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"Unsafe path in BuildManifest: {value!r}")
+    return str(path)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("ipsw", type=Path)
+    parser.add_argument("-o", "--output", type=Path, default=Path("d22-firmware"))
+    parser.add_argument("--list", action="store_true", help="list selected assets without extracting")
+    args = parser.parse_args()
+
+    if not args.ipsw.is_file():
+        parser.error(f"IPSW not found: {args.ipsw}")
+
+    try:
+        with zipfile.ZipFile(args.ipsw) as archive:
+            try:
+                manifest = plistlib.loads(archive.read("BuildManifest.plist"))
+            except KeyError:
+                raise ValueError("IPSW has no BuildManifest.plist") from None
+
+            build = manifest.get("ProductBuildVersion", "unknown")
+            identities = manifest.get("BuildIdentities", [])
+            matches = []
+            for identity in identities:
+                info = identity.get("Info", {})
+                if (info.get("DeviceClass") == TARGET_BOARD and
+                        info.get("ProductType") in TARGET_PRODUCTS):
+                    matches.append(identity)
+            if not matches:
+                raise ValueError(
+                    f"No {TARGET_BOARD} identity for {', '.join(sorted(TARGET_PRODUCTS))}; "
+                    "this is not an iPhone X IPSW."
+                )
+
+            # Prefer the first restore identity with the full boot component set.
+            identity = max(
+                matches,
+                key=lambda item: sum(
+                    key in item.get("Manifest", {})
+                    for key in ("KernelCache", "DeviceTree", "RestoreRamDisk")
+                ),
+            )
+            info = identity.get("Info", {})
+            print(f"Build: {build}")
+            print(f"Device: {info.get('ProductType')} / {info.get('DeviceClass')}")
+            print(f"Identity: {info.get('Variant', 'unspecified')}")
+
+            selected = {}
+            component_manifest = identity.get("Manifest", {})
+            for key, names in COMPONENTS.items():
+                entry = component_manifest.get(key)
+                if not isinstance(entry, dict):
+                    continue
+                path = entry.get("Info", {}).get("Path")
+                if path:
+                    selected.setdefault(names[0], safe_member_path(path))
+
+            if not selected:
+                raise ValueError("Selected D22AP identity contains no recognised boot assets")
+
+            missing = []
+            for label, member in selected.items():
+                if member not in archive.namelist():
+                    missing.append(f"{label}: archive member missing ({member})")
+                    continue
+                entry = archive.getinfo(member)
+                print(f"{label}: {member} ({entry.file_size:,} bytes)")
+                if not args.list:
+                    args.output.mkdir(parents=True, exist_ok=True)
+                    destination = args.output / f"{label}.img4"
+                    digest = hashlib.sha256()
+                    with archive.open(member) as source, destination.open("wb") as target:
+                        while chunk := source.read(1024 * 1024):
+                            digest.update(chunk)
+                            target.write(chunk)
+                    print(f"  -> {destination}  SHA256 {digest.hexdigest()}")
+
+            for label in ("kernelcache", "devicetree", "restore-ramdisk"):
+                if label not in selected:
+                    missing.append(f"{label}: not present in selected BuildIdentity")
+            if missing:
+                print("\nMissing components:")
+                for item in missing:
+                    print(f"  - {item}")
+            print("\nExtraction is not decryption. IMG4/IM4P assets may still require "
+                  "legitimate decryption keys before QEMU can load them.")
+            print("The IPSW does not provide a ready-to-use device NVRAM proxy.")
+            return 0 if not missing else 2
+    except (OSError, zipfile.BadZipFile, plistlib.InvalidFileException, ValueError) as exc:
+        print(f"IPSW extraction failed: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
