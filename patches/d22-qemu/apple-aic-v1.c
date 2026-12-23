@@ -15,6 +15,7 @@
 #include "qemu-common.h"
 #include "qemu/module.h"
 #include "qemu/bswap.h"
+#include "exec/address-spaces.h"
 #include "hw/core/cpu.h"
 #include "hw/irq.h"
 #include "hw/arm/apple-aic.h"
@@ -620,7 +621,11 @@ static void apple_aic_finalize(Object *obj)
     g_free(aic->ipi_pending);
     g_free(aic->ipi_mask);
     g_free(aic->irqs);
-    g_free(aic->chip.iomem);
+    if (aic->chip.iomem) {
+        memory_region_del_subregion(get_system_memory(), aic->chip.iomem);
+        memory_region_unref(aic->chip.iomem);
+        aic->chip.iomem = NULL;
+    }
 }
 
 static void apple_aic_realize(DeviceState *dev, Error **errp)
