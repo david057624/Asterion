@@ -40,6 +40,7 @@ jobs:
               - 'tools/a11-dtb-inspect/**'
               - 'ci/build-d22-qemu.sh'
               - 'qemu/run-d22.sh'
+              - 'tools/d22-ipsw-extract.py'
               - 'docs/d22-runner.md'
               - 'patches/d22-qemu/**'
               - 'docs/a11-hardware-emulation.md'
@@ -95,6 +96,11 @@ jobs:
             build-essential pkg-config python3 python3-venv meson ninja-build \
             libglib2.0-dev libpixman-1-dev libfdt-dev libaio-dev \
             zlib1g-dev libbz2-dev liblzo2-dev libsnappy-dev libzstd-dev
+
+      - name: Validate D22 IPSW extractor
+        run: |
+          python3 -m py_compile tools/d22-ipsw-extract.py
+          python3 tools/d22-ipsw-extract.py --help
 
       - name: Build pinned D22 QEMU and verify machine registration
         run: bash ci/build-d22-qemu.sh
