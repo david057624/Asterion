@@ -20,6 +20,7 @@
 #include "hw/arm/apple-aic.h"
 
 static AppleAICState *t8015_aic;
+static uint16_t t8015_ipi_countdown_ticks;
 
 #define AIC_INFO                 0x0004
 #define AIC_CONFIG               0x0010
@@ -382,6 +383,16 @@ static void init_apple_aic(Object *opaque)
     apple_aic_reset_state(aic);
 }
 
+uint64_t apple_aic_fast_ipi_countdown_read(void)
+{
+    return t8015_ipi_countdown_ticks;
+}
+
+void apple_aic_fast_ipi_countdown_write(uint64_t ticks)
+{
+    t8015_ipi_countdown_ticks = ticks & 0xffff;
+}
+
 uint64_t apple_aic_fast_ipi_status(unsigned cpu)
 {
     if (t8015_aic == NULL || cpu >= t8015_aic->cpus_cnt) {
@@ -476,6 +487,7 @@ AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
     assert(aic->mapping_size <= 0x10000);
 
     init_apple_aic(OBJECT(dev));
+    t8015_ipi_countdown_ticks = 0;
     t8015_aic = aic;
     return aic;
 }
