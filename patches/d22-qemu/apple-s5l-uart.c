@@ -332,6 +332,11 @@ static void apple_s5l_uart_init(Object *obj)
                           TYPE_APPLE_S5L_UART, APPLE_S5L_UART_SIZE);
     sysbus_init_mmio(bus, &s->iomem);
     sysbus_init_irq(bus, &s->irq);
+
+    /* Reset image before the first machine-wide reset can reach this device. */
+    *uart_reg(s, UCON) = (1u << 2) | (1u << 0) | (1u << 7);
+    *uart_reg(s, UFCON) = UFCON_FIFO_ENABLE | (1u << UFCON_RX_TRIGGER_SHIFT);
+    *uart_reg(s, UTRSTAT) = UTRSTAT_TX_BUFFER_EMPTY | UTRSTAT_TX_EMPTY;
 }
 
 static void apple_s5l_uart_realize(DeviceState *dev, Error **errp)
