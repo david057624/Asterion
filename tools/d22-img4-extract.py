@@ -67,7 +67,7 @@ def extract_payload(raw: bytes) -> tuple[str, str, bytes]:
 
 
 def decode_lzfse(payload: bytes) -> bytes:
-    if not payload.startswith((b"bvx1", b"bvx2", b"bvxn", b"bvx$")):
+    if not payload.startswith((b"bvx-", b"bvx1", b"bvx2", b"bvxn", b"bvx$")):
         raise ValueError("payload does not have a recognised LZFSE stream signature")
     try:
         import lzfse
