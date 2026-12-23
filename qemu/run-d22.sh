@@ -5,6 +5,29 @@ set -Eeuo pipefail
 # extracted firmware components. This is a direct XNU kernel hand-off, not
 # BootROM/iBoot/DFU emulation. No Apple firmware is bundled with Asterion.
 
+if [[ "${1:-}" == "--help" ]]; then
+    cat <<'EOF'
+Asterion D22 direct-kernel runner
+
+Required environment variables:
+  D22_QEMU         Built qemu-system-aarch64 from the D22 CI artifact
+  D22_KERNELCACHE  Decrypted 64-bit XNU kernelcache Mach-O
+  D22_DEVICETREE   Decoded D22AP Apple device tree
+  D22_RAMDISK      D22 ramdisk image
+  D22_TRUSTCACHE   Trust-cache payload expected by the D22 loader
+  D22_NVRAM        NVRAM proxy blob (at least 8192 bytes)
+
+Optional:
+  D22_RAM_SIZE     RAM size, e.g. 3G (default: 3G)
+  D22_BOOTARGS     XNU boot arguments
+
+Run from the repository root. This is direct-kernel bring-up only.
+The current D22 display/DCP model is absent, so this runner is serial-console
+only and cannot provide an FPS measurement or a graphical iPhone screen.
+EOF
+    exit 0
+fi
+
 QEMU="${D22_QEMU:-$(pwd)/d22-qemu-logs/bin/qemu-system-aarch64}"
 KERNELCACHE="${D22_KERNELCACHE:-}"
 DEVICETREE="${D22_DEVICETREE:-}"
