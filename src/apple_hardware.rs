@@ -100,7 +100,8 @@ pub const REQUIRED_COMPONENTS: [&str; 15] = [
 
 /// The D22 QEMU tree now contains a partial AIC v1 model. It supports the
 /// basic MMIO IRQ path but is not yet validated with an iOS guest or multicore.
-pub const PARTIAL_COMPONENTS: [&str; 3] = [
+pub const PARTIAL_COMPONENTS: [&str; 4] = [
+    "A11 CPU model and Apple-specific system registers",
     "Apple interrupt controller (AIC), timers and SMP release",
     "Apple S5L UART console and interrupt controller",
     "Power manager (PMGR), GPIO and watchdog",
@@ -183,6 +184,7 @@ mod tests {
 
     #[test]
     fn partial_aic_model_is_not_counted_as_a_complete_hardware_block() {
+        assert!(is_partial_component("A11 CPU model and Apple-specific system registers"));
         assert!(is_partial_component(
             "Apple interrupt controller (AIC), timers and SMP release"
         ));
