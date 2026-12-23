@@ -98,22 +98,22 @@ xnuloader/mkidentity.sh sysimage/DeviceTree.d22ap.im4p 2>&1 | tee "$ARTIFACT_DIR
 
 echo "== Decode and inventory the actual iPhone X device tree =="
 DT_PAYLOAD="$ARTIFACT_DIR/device-tree.d22ap.lzfse"
-DTB="$ARTIFACT_DIR/device-tree.d22ap.dtb"
+APPLE_DT="$ARTIFACT_DIR/device-tree.d22ap.bin"
 python3 xnuloader/im4p.py sysimage/DeviceTree.d22ap.im4p "$DT_PAYLOAD"
 if command -v lzfse >/dev/null 2>&1; then
-    lzfse -decode -i "$DT_PAYLOAD" -o "$DTB"
+    lzfse -decode -i "$DT_PAYLOAD" -o "$APPLE_DT"
 elif python3 -c 'import lzfse' 2>/dev/null; then
-    python3 -c 'import lzfse,sys; open(sys.argv[2],"wb").write(lzfse.decompress(open(sys.argv[1],"rb").read()))' "$DT_PAYLOAD" "$DTB"
+    python3 -c 'import lzfse,sys; open(sys.argv[2],"wb").write(lzfse.decompress(open(sys.argv[1],"rb").read()))' "$DT_PAYLOAD" "$APPLE_DT"
 elif [[ -x xnu-deps/host/bin/lzfse ]]; then
-    xnu-deps/host/bin/lzfse -decode -i "$DT_PAYLOAD" -o "$DTB"
+    xnu-deps/host/bin/lzfse -decode -i "$DT_PAYLOAD" -o "$APPLE_DT"
 else
     echo "No usable LZFSE decoder was available after HakiOS identity preparation." >&2
     exit 1
 fi
-test -s "$DTB"
+test -s "$APPLE_DT"
 (
     cd "$GITHUB_WORKSPACE"
-    cargo run --manifest-path tools/a11-dtb-inspect/Cargo.toml --release --bin a11-dtb-inspect -- "$DTB"
+    cargo run --manifest-path tools/a11-dtb-inspect/Cargo.toml --release --bin a11-dtb-inspect -- "$APPLE_DT"
 ) > "$ARTIFACT_DIR/a11-device-tree.json"
 test -s "$ARTIFACT_DIR/a11-device-tree.json"
 echo "D22 device-tree inventory saved to $ARTIFACT_DIR/a11-device-tree.json"
