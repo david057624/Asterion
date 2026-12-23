@@ -800,7 +800,7 @@ impl AsterionApp {
             ));
             ui.label("CPU topology from the public T8015 device tree: 4 efficiency cores (Mistral) and 2 performance cores (Monsoon).");
             ui.label(format!(
-                "{} of {} required hardware blocks currently implemented in Asterion.",
+                "{} of {} required hardware blocks fully verified in Asterion.",
                 apple_hardware::implemented_component_count(),
                 apple_hardware::REQUIRED_COMPONENTS.len(),
             ));
@@ -820,7 +820,12 @@ impl AsterionApp {
             );
             for component in apple_hardware::REQUIRED_COMPONENTS {
                 ui.horizontal(|ui| {
-                    ui.label(muted("NOT IMPLEMENTED"));
+                    let status = if apple_hardware::is_partial_component(component) {
+                        "PARTIAL MODEL"
+                    } else {
+                        "NOT IMPLEMENTED"
+                    };
+                    ui.label(muted(status));
                     ui.label(component);
                 });
             }
