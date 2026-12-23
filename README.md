@@ -79,18 +79,18 @@ Asterion includes a read-only inspector for the iPhone X device tree. HakiOS ext
 python3 xnuloader/im4p.py sysimage/DeviceTree.d22ap.im4p /tmp/device-tree.d22ap.lzfse
 
 if command -v lzfse >/dev/null 2>&1; then
-  lzfse -decode -i /tmp/device-tree.d22ap.lzfse -o /tmp/device-tree.d22ap.dtb
+  lzfse -decode -i /tmp/device-tree.d22ap.lzfse -o /tmp/device-tree.d22ap.bin
 elif python3 -c 'import lzfse' 2>/dev/null; then
-  python3 -c 'import lzfse; open("/tmp/device-tree.d22ap.dtb","wb").write(lzfse.decompress(open("/tmp/device-tree.d22ap.lzfse","rb").read()))'
+  python3 -c 'import lzfse; open("/tmp/device-tree.d22ap.bin","wb").write(lzfse.decompress(open("/tmp/device-tree.d22ap.lzfse","rb").read()))'
 else
-  xnu-deps/host/bin/lzfse -decode -i /tmp/device-tree.d22ap.lzfse -o /tmp/device-tree.d22ap.dtb
+  xnu-deps/host/bin/lzfse -decode -i /tmp/device-tree.d22ap.lzfse -o /tmp/device-tree.d22ap.bin
 fi
 
 # Run from the Asterion repository root.
-cargo run --manifest-path tools/a11-dtb-inspect/Cargo.toml --release --bin a11-dtb-inspect -- /tmp/device-tree.d22ap.dtb > a11-device-tree.json
+cargo run --manifest-path tools/a11-dtb-inspect/Cargo.toml --release --bin a11-dtb-inspect -- /tmp/device-tree.d22ap.bin > a11-device-tree.json
 ```
 
-The inspector understands Apple's serialized device-tree format and standard FDT/DTB. The report lists the board identity, compatible device identifiers, MMIO register regions, raw ranges and interrupt cells. It does not emulate those devices or decrypt firmware. Apple interrupt-controller-specific decoding is not yet implemented. The CI boot job now performs this extraction and attaches `a11-device-tree.json` to its logs artifact, so the hardware inventory can be reviewed against the actual D22 image.
+The inspector understands Apple's serialized device-tree format and standard FDT/DTB. The report lists the board identity, compatible device identifiers, MMIO register regions, raw ranges and interrupt cells. It preserves each raw Apple `reg` property and only interprets 16-byte-or-larger multiples as little-endian 64-bit base/size pairs (the layout consumed by the D22 QEMU machine). Other `reg` layouts, including CPU IDs and memory descriptors, remain available as raw hex instead of causing parse failure. It does not emulate those devices or decrypt firmware. Apple interrupt-controller-specific decoding is not yet implemented. The CI boot job now performs this extraction and attaches `a11-device-tree.json` to its logs artifact, so the hardware inventory can be reviewed against the actual D22 image.
 
 ## Signing and jailbreak tools
 
