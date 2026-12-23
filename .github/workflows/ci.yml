@@ -25,6 +25,8 @@ jobs:
             boot:
               - 'src/boot.rs'
               - 'src/firmware.rs'
+              - 'src/device_tree.rs'
+              - 'src/bin/**'
               - 'ci/boot-smoke.sh'
               - '.github/workflows/ci.yml'
 
