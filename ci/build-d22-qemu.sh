@@ -205,6 +205,12 @@ static void aarch64_apple_mistral_initfn(Object *obj)
     cpu = ARM_CPU(obj);
     cpu->dtb_compatible = "apple,mistral";
     cpu->midr = 0x610f0990;
+    /* XNU APPLEMONSOON cache definitions: 32K D / 48K I / 1M L2. */
+    cpu->ctr = 0x8444c004;
+    cpu->clidr = 0x0a200023;
+    cpu->ccsidr[0] = 0x700fe01a; /* 32KB L1 D, 4-way, 64B line */
+    cpu->ccsidr[1] = 0x200fe02a; /* 48KB L1 I, 6-way, 64B line */
+    cpu->ccsidr[2] = 0x707fe07a; /* 1MB unified L2 */
     define_arm_cp_regs(cpu, apple_a11_cp_reginfo);
 }
 
@@ -216,6 +222,12 @@ static void aarch64_apple_monsoon_initfn(Object *obj)
     cpu = ARM_CPU(obj);
     cpu->dtb_compatible = "apple,monsoon";
     cpu->midr = 0x610f0890;
+    /* XNU APPLEMONSOON cache definitions: 64K D / 96K I / 8M L2. */
+    cpu->ctr = 0x8444c004;
+    cpu->clidr = 0x0a200023;
+    cpu->ccsidr[0] = 0x701fe01a; /* 64KB L1 D, 4-way, 64B line */
+    cpu->ccsidr[1] = 0x201fe02a; /* 96KB L1 I, 6-way, 64B line */
+    cpu->ccsidr[2] = 0x73ffe07a; /* 8MB unified L2 */
     define_arm_cp_regs(cpu, apple_a11_cp_reginfo);
 }
 
