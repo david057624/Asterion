@@ -26,6 +26,8 @@ jobs:
               - 'src/boot.rs'
               - 'src/firmware.rs'
               - 'src/device_tree.rs'
+              - 'src/apple_device_tree.rs'
+              - 'tools/a11-dtb-inspect/**'
               - 'src/bin/**'
               - 'ci/boot-smoke.sh'
               - '.github/workflows/ci.yml'
