@@ -70,6 +70,7 @@ struct AsterionApp {
     sender: Sender<WorkerMessage>,
     status: String,
     error: Option<String>,
+    install_message: String,
 }
 
 impl Default for AsterionApp {
@@ -99,6 +100,7 @@ impl Default for AsterionApp {
             sender,
             status: "Asterion ready".into(),
             error: None,
+            install_message: "Select an instance to stage an IPA or inspect jailbreak options.".into(),
         };
         app.refresh_catalog();
         app.check_for_updates();
@@ -711,6 +713,17 @@ impl AsterionApp {
                     if ui.button("Open instance folder").clicked() {
                         open_path(&instance.root_dir());
                     }
+                    if ui.button("＋  Install IPA…").clicked() {
+                        self.choose_ipa_and_stage(&instance);
+                    }
+                    if ui.button("Install jailbreak").clicked() {
+                        if instance.product_type == "iPhone10,3" && instance.ios_version == "16.5" {
+                            self.install_message = "palera1n is the relevant jailbreak for a physical A11 iPhone X on iOS 16.5, but it is a host-side bootrom exploit workflow, not an IPA. The generic QEMU guest does not emulate the A11 BootROM, SEP or USB DFU path, so this virtual instance cannot currently be jailbroken.".into();
+                            open_url("https://docs.palera.in/");
+                        } else {
+                            self.install_message = format!("No jailbreak is verified for {} on iOS {} ({}). No incompatible payload was installed.", instance.product_type, instance.ios_version, instance.build);
+                        }
+                    }
                     if instance.supports_hakios() {
                         let booting = self.booting_instance.as_deref() == Some(instance.id.as_str());
                         let enabled = !running && !booting && self.booting_instance.is_none();
@@ -756,8 +769,73 @@ impl AsterionApp {
                 } else {
                     ui.label(muted("This firmware is saved and inspected, but no compatible boot implementation is available yet. Apple signing status is not the reason."));
                 }
-                ui.label(muted("Files: Firmware/firmware.ipsw · System/ · Logs/ · Tools/ · instance.json"));
+                ui.label(muted("Files: Firmware/firmware.ipsw · System/ · Logs/ · Tools/Incoming/ · instance.json"));
+                ui.label(muted(&self.install_message));
             });
+        }
+    }
+
+    fn choose_ipa_and_stage(&mut self, instance: &Instance) {
+        #[cfg(windows)]
+        {
+            let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$d = New-Object System.Windows.Forms.OpenFileDialog
+$d.Title = 'Select an iOS application package'
+$d.Filter = 'iOS application (*.ipa)|*.ipa'
+$d.Multiselect = $false
+if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::WriteLine($d.FileName) }
+"#;
+            let output = Command::new("powershell.exe")
+                .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", script])
+                .output();
+            let path = match output {
+                Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+                Ok(out) => {
+                    self.install_message = format!("File picker failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+                    return;
+                }
+                Err(error) => {
+                    self.install_message = format!("Could not open Windows file picker: {error}");
+                    return;
+                }
+            };
+            if path.is_empty() {
+                self.install_message = "IPA selection cancelled.".into();
+                return;
+            }
+            let source = PathBuf::from(path);
+            let result = (|| -> anyhow::Result<PathBuf> {
+                anyhow::ensure!(source.is_file(), "Selected IPA does not exist.");
+                anyhow::ensure!(source.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ipa")), "Select an .ipa file.");
+                let file = fs::File::open(&source)?;
+                let mut archive = zip::ZipArchive::new(file).context("The IPA is not a valid ZIP archive")?;
+                let plist_name = archive.file_names().find(|name| name.starts_with("Payload/") && name.ends_with(".app/Info.plist"))
+                    .map(str::to_owned).ok_or_else(|| anyhow::anyhow!("No Payload/*.app/Info.plist found in this IPA."))?;
+                let plist_file = archive.by_name(&plist_name)?;
+                let _: plist::Value = plist::Value::from_reader(plist_file).context("Invalid app Info.plist")?;
+                let incoming = instance.root_dir().join("Tools").join("Incoming");
+                fs::create_dir_all(&incoming)?;
+                let destination = incoming.join(source.file_name().ok_or_else(|| anyhow::anyhow!("Invalid IPA filename"))?);
+                fs::copy(&source, &destination)?;
+                Ok(destination)
+            })();
+            match result {
+                Ok(destination) => {
+                    self.install_message = format!("IPA validated and staged at {}. It is not installed yet: the current guest has no iOS app-installation service or signing pipeline.", destination.display());
+                    self.status = "IPA staged; guest installation bridge required".into();
+                    self.error = None;
+                }
+                Err(error) => {
+                    self.install_message = format!("IPA preparation failed: {error:#}");
+                    self.error = Some(self.install_message.clone());
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = instance;
+            self.install_message = "The IPA picker is available in the Windows build only.".into();
         }
     }
 
