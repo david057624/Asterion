@@ -360,6 +360,56 @@ if old_freq in xnu:
     xnu = xnu.replace(old_freq, new_freq, 1)
 elif new_freq not in xnu:
     raise SystemExit("Could not locate the D22 XNU timebase-frequency override")
+
+# The original workaround changed only cpu0. Apply the same physical
+# reference-counter frequency to every A11 CPU node in the XNU device tree.
+old_cpu0 = """    XNUDTNode *node = arm_get_xnu_devicetree_node_by_path(root, "/device-tree/cpus/cpu0");
+    assert(node != NULL);
+    XNUDTProp *prop = arm_get_xnu_devicetree_prop(node, "timebase-frequency");
+    if (prop) {
+        memcpy(prop->value, &freq, sizeof(freq));
+    } else {
+        arm_add_xnu_devicetree_prop(root, "timebase-frequency", sizeof(freq), (char *)&freq, "/device-tree/cpus/cpu0");
+    }
+    prop = arm_get_xnu_devicetree_prop(node, "fixed-frequency");
+    if (prop) {
+        memcpy(prop->value, &freq, sizeof(freq));
+    } else {
+        arm_add_xnu_devicetree_prop(root, "fixed-frequency", sizeof(freq), (char *)&freq, "/device-tree/cpus/cpu0");
+    }"""
+new_cpu_nodes = """    XNUDTNode *node = NULL;
+    XNUDTProp *prop;
+    char cpu_path[64];
+    for (unsigned int cpu_index = 0; cpu_index < 6; cpu_index++) {
+        g_snprintf(cpu_path, sizeof(cpu_path),
+                   "/device-tree/cpus/cpu%u", cpu_index);
+        node = arm_get_xnu_devicetree_node_by_path(root, cpu_path);
+        if (node == NULL) {
+            continue;
+        }
+
+        prop = arm_get_xnu_devicetree_prop(node, "timebase-frequency");
+        if (prop) {
+            memcpy(prop->value, &freq, MIN(prop->length, sizeof(freq)));
+        } else {
+            arm_add_xnu_devicetree_prop(root, "timebase-frequency",
+                                        sizeof(freq), (char *)&freq, cpu_path);
+        }
+
+        prop = arm_get_xnu_devicetree_prop(node, "fixed-frequency");
+        if (prop) {
+            memcpy(prop->value, &freq, MIN(prop->length, sizeof(freq)));
+        } else {
+            arm_add_xnu_devicetree_prop(root, "fixed-frequency",
+                                        sizeof(freq), (char *)&freq, cpu_path);
+        }
+    }
+    node = arm_get_xnu_devicetree_node_by_path(root, "/device-tree/cpus/cpu0");
+    assert(node != NULL);"""
+if old_cpu0 in xnu:
+    xnu = xnu.replace(old_cpu0, new_cpu_nodes, 1)
+elif new_cpu_nodes not in xnu:
+    raise SystemExit("Could not locate the original cpu0 timebase device-tree block")
 xnu_path.write_text(xnu)
 PY
 
