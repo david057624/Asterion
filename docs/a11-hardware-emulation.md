@@ -77,6 +77,16 @@ Asterion's first experimental patch had treated the D22 controller as AIC v2. Th
 **This is still a partial device model.** The D22 QEMU machine currently instantiates only one generic CPU, so the model's CPU routing is only exercised for CPU 0. A11 fast IPIs use Apple-specific system registers that are not yet emulated. FIQ sources, all reset/power interactions and full multicore behaviour are also outstanding. A successful QEMU compile will prove only that the model builds, not that iOS or jailbreak tooling can use it.
 
 
+
+### Apple S5L UART replacement
+
+The T8015 device tree declares the console-compatible UART as `apple,s5l-uart`, with 32-bit register access, a 16 KiB MMIO window at the SoC-relative UART base, and AIC interrupt source 282. The previous D22 machine wired this node to QEMU's Exynos4210 UART model.
+
+Asterion now builds a separate `apple.s5l-uart` QEMU device for that node. The initial model covers the standard Samsung-derived register offsets used by the Linux driver, a 16-byte RX FIFO, console transmission through QEMU's chardev, receive timeout/threshold status, Apple-specific UCON interrupt enables, W1C status flags, and a dedicated AIC interrupt output. The D22 machine's UART constructor is patched to instantiate this device in place of `exynos4210_uart_create`.
+
+**Known limitations:** the model currently has no DMA, exact clock/power-manager coupling, full modem-control implementation, migration state, or hardware-verified baud/timeout timing. The first target is reliable boot/console I/O and guest-visible interrupt behaviour, not a claim of complete UART fidelity. Runtime testing against the actual D22 XNU device tree remains required.
+
+
 ## Architecture
 
 The emulator belongs in a separate QEMU backend, not in Rust UI toggles.
