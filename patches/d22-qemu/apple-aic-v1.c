@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Apple AIC v1 behavioural model for the D22 iPhone X QEMU machine.
+ *
+ * T8015 identifies as "apple,t8015-aic" and uses the original AIC register
+ * layout (INFO / WHOAMI / EVENT / TARGET_CPU). It is not AIC v2: AIC v2's
+ * IRQ_CFG table and separate event aperture belong to later SoCs.
+ *
+ * This model implements the memory-mapped AIC v1 IRQ routing path. It does
+ * not model Apple's A11 fast-IPI system registers or all FIQ sources.
+ */
+
+#include "qemu/osdep.h"
+#include "qapi/error.h"
+#include "qemu-common.h"
+#include "qemu/module.h"
+#include "qemu/bswap.h"
+#include "hw/core/cpu.h"
+#include "hw/irq.h"
+#include "hw/arm/apple-aic.h"
+
+#define AIC_INFO                 0x0004
+#define AIC_CONFIG               0x0010
+#define AIC_WHOAMI               0x2000
+#define AIC_EVENT                0x2004
+#define AIC_IPI_SEND             0x2008
+#define AIC_IPI_ACK              0x200c
+#define AIC_IPI_MASK_SET         0x2024
+#define AIC_IPI_MASK_CLR         0x2028
+#define AIC_TARGET_CPU           0x3000
+#define AIC_CPU_IPI_SET(cpu)     (0x5008 + ((cpu) << 7))
+#define AIC_CPU_IPI_CLR(cpu)     (0x500c + ((cpu) << 7))
+#define AIC_CPU_IPI_MASK_SET(cpu) (0x5024 + ((cpu) << 7))
+#define AIC_CPU_IPI_MASK_CLR(cpu) (0x5028 + ((cpu) << 7))
+
+#define AIC_MAX_IRQ              0x400
+#define AIC_EVENT_TYPE_SHIFT     16
+#define AIC_EVENT_TYPE_IRQ       1
+#define AIC_EVENT_TYPE_IPI       4
+#define AIC_EVENT_IPI_OTHER      1
+#define AIC_EVENT_IPI_SELF       2
+#define AIC_IPI_OTHER            (1u << 0)
+#define AIC_IPI_SELF             (1u << 31)
+#define AIC_IRQ_WORD(irq)        ((irq) >> 5)
+#define AIC_IRQ_BIT(irq)         (1u << ((irq) & 31))
+#define AIC_IRQ_MASK_BYTES       ((AIC_MAX_IRQ / 32) * sizeof(uint32_t))
+
+/*
+ * AIC v1 lays out TARGET_CPU[1024] followed by SW_SET, SW_CLR, MASK_SET,
+ * MASK_CLR and HW_STATE bitmaps. The 0x8000-byte T8015 register aperture
+ * contains this whole block.
+ */
+#define AIC_SW_SET               (AIC_TARGET_CPU + AIC_MAX_IRQ * 4)
+#define AIC_SW_CLR               (AIC_SW_SET + AIC_IRQ_MASK_BYTES)
+#define AIC_MASK_SET             (AIC_SW_CLR + AIC_IRQ_MASK_BYTES)
+#define AIC_MASK_CLR             (AIC_MASK_SET + AIC_IRQ_MASK_BYTES)
+#define AIC_HW_STATE             (AIC_MASK_CLR + AIC_IRQ_MASK_BYTES)
+#define AIC_LAYOUT_END           (AIC_HW_STATE + AIC_IRQ_MASK_BYTES)
+
+static unsigned apple_aic_current_cpu(AppleAICState *aic)
+{
+    unsigned cpu = current_cpu ? current_cpu->cpu_index : 0;
+
+    return cpu < aic->cpus_cnt ? cpu : 0;
+}
+
+static bool apple_aic_irq_pending(AppleAICState *aic, unsigned irq)
+{
+    unsigned word = AIC_IRQ_WORD(irq);
+    uint32_t bit = AIC_IRQ_BIT(irq);
+
+    return !(aic->mask[word] & bit) &&
+           (aic->irq_level[irq] || (aic->sw_pending[word] & bit));
+}
+
+static void apple_aic_update(AppleAICState *aic)
+{
+    unsigned cpu, irq;
+
+    for (cpu = 0; cpu < aic->cpus_cnt; cpu++) {
+        bool active = false;
+
+        if ((aic->ipi_pending[cpu] & ~aic->ipi_mask[cpu]) != 0) {
+            active = true;
+        }
+
+        for (irq = 0; !active && irq < aic->irq_cnt; irq++) {
+            if ((aic->target_cpu[irq] & (1u << cpu)) &&
+                apple_aic_irq_pending(aic, irq)) {
+                active = true;
+            }
+        }
+
+        qemu_set_irq(aic->irqs[cpu], active);
+    }
+}
+
+static uint32_t apple_aic_next_event(AppleAICState *aic, unsigned cpu)
+{
+    unsigned irq;
+
+    /* IPI event reads are per-CPU and take priority over normal IRQs. */
+    if (aic->ipi_pending[cpu] & ~aic->ipi_mask[cpu] & AIC_IPI_OTHER) {
+        aic->ipi_pending[cpu] &= ~AIC_IPI_OTHER;
+        apple_aic_update(aic);
+        return (AIC_EVENT_TYPE_IPI << AIC_EVENT_TYPE_SHIFT) |
+               AIC_EVENT_IPI_OTHER;
+    }
+    if (aic->ipi_pending[cpu] & ~aic->ipi_mask[cpu] & AIC_IPI_SELF) {
+        aic->ipi_pending[cpu] &= ~AIC_IPI_SELF;
+        apple_aic_update(aic);
+        return (AIC_EVENT_TYPE_IPI << AIC_EVENT_TYPE_SHIFT) |
+               AIC_EVENT_IPI_SELF;
+    }
+
+    /* Lower-numbered IRQs have higher priority. Reading EVENT auto-masks. */
+    for (irq = 0; irq < aic->irq_cnt; irq++) {
+        uint32_t bit = AIC_IRQ_BIT(irq);
+        unsigned word = AIC_IRQ_WORD(irq);
+
+        if ((aic->target_cpu[irq] & (1u << cpu)) &&
+            apple_aic_irq_pending(aic, irq)) {
+            aic->mask[word] |= bit;
+            aic->sw_pending[word] &= ~bit;
+            apple_aic_update(aic);
+            return (AIC_EVENT_TYPE_IRQ << AIC_EVENT_TYPE_SHIFT) | irq;
+        }
+    }
+
+    return 0;
+}
+
+static uint32_t apple_aic_hw_state(AppleAICState *aic, unsigned word)
+{
+    uint32_t value = 0;
+    unsigned irq;
+
+    for (irq = word * 32;
+         irq < MIN((word + 1) * 32, aic->irq_cnt);
+         irq++) {
+        if (aic->irq_level[irq]) {
+            value |= AIC_IRQ_BIT(irq);
+        }
+    }
+    return value;
+}
+
+static uint64_t apple_aic_read(void *opaque, hwaddr offset, unsigned size)
+{
+    AppleAICState *aic = APPLE_AIC(opaque);
+    unsigned cpu = apple_aic_current_cpu(aic);
+    unsigned index, word;
+
+    if (size != 4 || (offset & 3) || offset >= aic->mapping_size) {
+        return 0;
+    }
+
+    switch (offset) {
+    case AIC_INFO:
+        return aic->irq_cnt;
+    case AIC_CONFIG:
+        return aic->config;
+    case AIC_WHOAMI:
+        return cpu;
+    case AIC_EVENT:
+        return apple_aic_next_event(aic, cpu);
+    default:
+        break;
+    }
+
+    if (offset >= AIC_TARGET_CPU && offset < AIC_SW_SET) {
+        index = (offset - AIC_TARGET_CPU) / 4;
+        return aic->target_cpu[index];
+    }
+    if (offset >= AIC_SW_SET && offset < AIC_SW_CLR) {
+        word = (offset - AIC_SW_SET) / 4;
+        return aic->sw_pending[word];
+    }
+    if (offset >= AIC_SW_CLR && offset < AIC_MASK_SET) {
+        word = (offset - AIC_SW_CLR) / 4;
+        return ~aic->sw_pending[word];
+    }
+    if (offset >= AIC_MASK_SET && offset < AIC_MASK_CLR) {
+        word = (offset - AIC_MASK_SET) / 4;
+        return aic->mask[word];
+    }
+    if (offset >= AIC_MASK_CLR && offset < AIC_HW_STATE) {
+        word = (offset - AIC_MASK_CLR) / 4;
+        return ~aic->mask[word];
+    }
+    if (offset >= AIC_HW_STATE && offset < AIC_LAYOUT_END) {
+        word = (offset - AIC_HW_STATE) / 4;
+        return apple_aic_hw_state(aic, word);
+    }
+
+    if (offset >= 0x5000 && offset < 0x5000 + aic->cpus_cnt * 0x80) {
+        unsigned local = (offset - 0x5000) & 0x7f;
+        unsigned target = (offset - 0x5000) >> 7;
+
+        if (target < aic->cpus_cnt) {
+            switch (local) {
+            case 0x08:
+                return aic->ipi_pending[target];
+            case 0x0c:
+                return 0;
+            case 0x24:
+                return aic->ipi_mask[target];
+            case 0x28:
+                return ~aic->ipi_mask[target];
+            default:
+                break;
+            }
+        }
+    }
+
+    return 0;
+}
+
+static void apple_aic_reset_state(AppleAICState *aic)
+{
+    unsigned irq, cpu;
+
+    memset(aic->sw_pending, 0, aic->mask_words * sizeof(uint32_t));
+    memset(aic->mask, 0xff, aic->mask_words * sizeof(uint32_t));
+    memset(aic->irq_level, 0, aic->irq_cnt * sizeof(uint8_t));
+    memset(aic->ipi_pending, 0, aic->cpus_cnt * sizeof(uint32_t));
+    memset(aic->ipi_mask, 0xff, aic->cpus_cnt * sizeof(uint32_t));
+    aic->config = 0;
+
+    for (irq = 0; irq < aic->max_irq; irq++) {
+        aic->target_cpu[irq] = 1;
+    }
+    for (cpu = 0; cpu < aic->cpus_cnt; cpu++) {
+        aic->ipi_mask[cpu] = AIC_IPI_SELF | AIC_IPI_OTHER;
+    }
+    apple_aic_update(aic);
+}
+
+static void apple_aic_write(void *opaque, hwaddr offset,
+                            uint64_t value64, unsigned size)
+{
+    AppleAICState *aic = APPLE_AIC(opaque);
+    unsigned cpu = apple_aic_current_cpu(aic);
+    uint32_t value = value64;
+    unsigned index, word, target;
+
+    if (size != 4 || (offset & 3) || offset >= aic->mapping_size) {
+        return;
+    }
+
+    switch (offset) {
+    case AIC_CONFIG:
+        aic->config = value;
+        return;
+    case AIC_IPI_SEND:
+        for (target = 0; target < aic->cpus_cnt && target < 32; target++) {
+            if (value & (1u << target)) {
+                aic->ipi_pending[target] |= AIC_IPI_OTHER;
+            }
+        }
+        apple_aic_update(aic);
+        return;
+    case AIC_IPI_ACK:
+        aic->ipi_pending[cpu] &= ~value;
+        apple_aic_update(aic);
+        return;
+    case AIC_IPI_MASK_SET:
+        aic->ipi_mask[cpu] |= value;
+        apple_aic_update(aic);
+        return;
+    case AIC_IPI_MASK_CLR:
+        aic->ipi_mask[cpu] &= ~value;
+        apple_aic_update(aic);
+        return;
+    default:
+        break;
+    }
+
+    if (offset >= AIC_TARGET_CPU && offset < AIC_SW_SET) {
+        index = (offset - AIC_TARGET_CPU) / 4;
+        aic->target_cpu[index] = value & ((1u << MIN(aic->cpus_cnt, 31u)) - 1u);
+        if (aic->target_cpu[index] == 0) {
+            aic->target_cpu[index] = 1;
+        }
+    } else if (offset >= AIC_SW_SET && offset < AIC_SW_CLR) {
+        word = (offset - AIC_SW_SET) / 4;
+        aic->sw_pending[word] |= value;
+    } else if (offset >= AIC_SW_CLR && offset < AIC_MASK_SET) {
+        word = (offset - AIC_SW_CLR) / 4;
+        aic->sw_pending[word] &= ~value;
+    } else if (offset >= AIC_MASK_SET && offset < AIC_MASK_CLR) {
+        word = (offset - AIC_MASK_SET) / 4;
+        aic->mask[word] |= value;
+    } else if (offset >= AIC_MASK_CLR && offset < AIC_HW_STATE) {
+        word = (offset - AIC_MASK_CLR) / 4;
+        aic->mask[word] &= ~value;
+    } else if (offset >= 0x5000 && offset < 0x5000 + aic->cpus_cnt * 0x80) {
+        unsigned local = (offset - 0x5000) & 0x7f;
+        target = (offset - 0x5000) >> 7;
+
+        if (target < aic->cpus_cnt) {
+            switch (local) {
+            case 0x08:
+                aic->ipi_pending[target] |= value;
+                break;
+            case 0x0c:
+                aic->ipi_pending[target] &= ~value;
+                break;
+            case 0x24:
+                aic->ipi_mask[target] |= value;
+                break;
+            case 0x28:
+                aic->ipi_mask[target] &= ~value;
+                break;
+            default:
+                break;
+            }
+        }
+    }
+
+    apple_aic_update(aic);
+}
+
+static const MemoryRegionOps apple_aic_ops = {
+    .read = apple_aic_read,
+    .write = apple_aic_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+    .valid.unaligned = false,
+};
+
+static void apple_aic_set_irq(void *opaque, int irq, int level)
+{
+    AppleAICState *aic = APPLE_AIC(opaque);
+
+    if (irq < 0 || (unsigned)irq >= aic->irq_cnt) {
+        return;
+    }
+    aic->irq_level[irq] = !!level;
+    apple_aic_update(aic);
+}
+
+static void init_apple_aic(Object *opaque)
+{
+    AppleAICState *aic = APPLE_AIC(opaque);
+    SysBusDevice *s = SYS_BUS_DEVICE(opaque);
+    unsigned cpu;
+
+    aic->chip.iomem = g_new0(MemoryRegion, 1);
+    memory_region_init_io(aic->chip.iomem, OBJECT(aic), &apple_aic_ops,
+                          aic, "apple-aic-v1", aic->mapping_size);
+
+    aic->irqs = g_new0(qemu_irq, aic->cpus_cnt);
+    qdev_init_gpio_in(DEVICE(opaque), apple_aic_set_irq, aic->irq_cnt);
+    qdev_init_gpio_out(DEVICE(opaque), aic->irqs, aic->cpus_cnt);
+    for (cpu = 0; cpu < aic->cpus_cnt; cpu++) {
+        sysbus_init_irq(s, &aic->irqs[cpu]);
+    }
+
+    aic->target_cpu = g_new0(uint32_t, aic->max_irq);
+    aic->sw_pending = g_new0(uint32_t, aic->mask_words);
+    aic->mask = g_new0(uint32_t, aic->mask_words);
+    aic->irq_level = g_new0(uint8_t, aic->irq_cnt);
+    aic->ipi_pending = g_new0(uint32_t, aic->cpus_cnt);
+    aic->ipi_mask = g_new0(uint32_t, aic->cpus_cnt);
+
+    apple_aic_reset_state(aic);
+}
+
+AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
+                                XNUDTNode *node)
+{
+    DeviceState *dev;
+    AppleAICState *aic;
+    XNUDTProp *prop;
+    unsigned irq_cnt = 896;
+
+    assert(node != NULL);
+    assert(cpus_cnt > 0 && cpus_cnt <= 32);
+
+    dev = qdev_new(TYPE_APPLE_AIC);
+    aic = APPLE_AIC(dev);
+
+    /* The XNU tree may carry this private property; it is not required by
+     * the public T8015 binding. Keep the tree's value in sync if present.
+     */
+    prop = arm_get_xnu_devicetree_prop(node, "#main-cpus");
+    if (prop != NULL && prop->length >= sizeof(uint32_t)) {
+        stl_le_p(prop->value, cpus_cnt);
+    }
+
+    prop = arm_get_xnu_devicetree_prop(node, "reg");
+    assert(prop != NULL && prop->length >= 16);
+    aic->mapping_base = soc_base + ldq_le_p(prop->value);
+    aic->mapping_size = ldq_le_p(prop->value + 8);
+
+    /* ipid-mask is an XNU-specific hint in some device trees. Linux's
+     * T8015 binding instead reports the implemented IRQ count in INFO.
+     */
+    prop = arm_get_xnu_devicetree_prop(node, "ipid-mask");
+    if (prop != NULL && prop->length >= 4 && !(prop->length % 4)) {
+        irq_cnt = (prop->length / 4) * 32;
+    }
+    irq_cnt = MIN(irq_cnt, AIC_MAX_IRQ);
+
+    aic->cpus_cnt = cpus_cnt;
+    aic->irq_cnt = irq_cnt;
+    aic->max_irq = AIC_MAX_IRQ;
+    aic->mask_words = AIC_MAX_IRQ / 32;
+
+    assert(aic->mapping_size >= AIC_LAYOUT_END);
+    assert(aic->mapping_size <= 0x10000);
+
+    init_apple_aic(OBJECT(dev));
+    return aic;
+}
+
+static void apple_aic_realize(DeviceState *dev, Error **errp)
+{
+    (void)dev;
+    (void)errp;
+}
+
+static void reset_apple_aic(DeviceState *dev)
+{
+    apple_aic_reset_state(APPLE_AIC(dev));
+}
+
+static void apple_aic_class_init(ObjectClass *c, void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(c);
+    (void)data;
+    dc->desc = "Apple T8015 AIC v1 (MMIO interrupt routing model)";
+    dc->realize = apple_aic_realize;
+    dc->reset = reset_apple_aic;
+}
+
+static const TypeInfo apple_aic_info = {
+    .name = TYPE_APPLE_AIC,
+    .parent = TYPE_SYS_BUS_DEVICE,
+    .instance_size = sizeof(AppleAICState),
+    .class_init = apple_aic_class_init,
+};
+
+static void apple_aic_register_types(void)
+{
+    type_register_static(&apple_aic_info);
+}
+
+type_init(apple_aic_register_types);
