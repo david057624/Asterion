@@ -19,6 +19,13 @@
 #include "hw/irq.h"
 #include "hw/arm/apple-aic.h"
 
+#define T8015_REFCLK_HZ 24000000ULL
+
+typedef struct AppleAICFastIpiTimerContext {
+    AppleAICState *aic;
+    unsigned cpu;
+} AppleAICFastIpiTimerContext;
+
 static AppleAICState *t8015_aic;
 static uint16_t t8015_ipi_countdown_ticks;
 
@@ -83,8 +90,12 @@ static void apple_aic_update(AppleAICState *aic)
     for (cpu = 0; cpu < aic->cpus_cnt; cpu++) {
         bool active = false;
 
+        bool fast_ipi_wakes = aic->fast_ipi_pending[cpu] &&
+            (!aic->fast_ipi_nowake[cpu] || !aic->cpus[cpu] ||
+             !CPU(aic->cpus[cpu])->halted);
+
         if ((aic->ipi_pending[cpu] & ~aic->ipi_mask[cpu]) != 0 ||
-            aic->fast_ipi_pending[cpu]) {
+            fast_ipi_wakes) {
             active = true;
         }
 
@@ -228,6 +239,10 @@ static void apple_aic_reset_state(AppleAICState *aic)
     memset(aic->ipi_pending, 0, aic->cpus_cnt * sizeof(uint32_t));
     memset(aic->ipi_mask, 0xff, aic->cpus_cnt * sizeof(uint32_t));
     memset(aic->fast_ipi_pending, 0, aic->cpus_cnt * sizeof(uint32_t));
+    memset(aic->fast_ipi_nowake, 0, aic->cpus_cnt * sizeof(bool));
+    for (cpu = 0; cpu < aic->cpus_cnt; cpu++) {
+        timer_del(aic->fast_ipi_timers[cpu]);
+    }
     aic->config = 0;
 
     for (irq = 0; irq < aic->max_irq; irq++) {
@@ -371,6 +386,19 @@ static void init_apple_aic(Object *opaque)
     aic->ipi_mask = g_new0(uint32_t, aic->cpus_cnt);
     aic->fast_ipi_pending = g_new0(uint32_t, aic->cpus_cnt);
     aic->cpu_mpidr = g_new0(uint64_t, aic->cpus_cnt);
+    aic->cpus = g_new0(ARMCPU *, aic->cpus_cnt);
+    aic->fast_ipi_timers = g_new0(QEMUTimer *, aic->cpus_cnt);
+    aic->fast_ipi_timer_contexts = g_new0(void *, aic->cpus_cnt);
+    aic->fast_ipi_nowake = g_new0(bool, aic->cpus_cnt);
+    for (cpu = 0; cpu < aic->cpus_cnt; cpu++) {
+        AppleAICFastIpiTimerContext *context =
+            g_new0(AppleAICFastIpiTimerContext, 1);
+        context->aic = aic;
+        context->cpu = cpu;
+        aic->fast_ipi_timer_contexts[cpu] = context;
+        aic->fast_ipi_timers[cpu] = timer_new_ns(
+            QEMU_CLOCK_VIRTUAL, apple_aic_fast_ipi_timeout, context);
+    }
     if (aic->cpus_cnt == 6) {
         aic->cpu_mpidr[0] = 0x00000000;
         aic->cpu_mpidr[1] = 0x00000001;
@@ -393,6 +421,28 @@ void apple_aic_fast_ipi_countdown_write(uint64_t ticks)
     t8015_ipi_countdown_ticks = ticks & 0xffff;
 }
 
+static void apple_aic_fast_ipi_timeout(void *opaque)
+{
+    AppleAICFastIpiTimerContext *context = opaque;
+    AppleAICState *aic = context->aic;
+    unsigned cpu = context->cpu;
+
+    if (cpu < aic->cpus_cnt) {
+        aic->fast_ipi_pending[cpu] = 1;
+        aic->fast_ipi_nowake[cpu] = false;
+        apple_aic_update(aic);
+    }
+}
+
+void apple_aic_set_cpu(AppleAICState *aic, unsigned index, ARMCPU *cpu)
+{
+    if (aic == NULL || index >= aic->cpus_cnt) {
+        return;
+    }
+    aic->cpus[index] = cpu;
+    apple_aic_update(aic);
+}
+
 uint64_t apple_aic_fast_ipi_status(unsigned cpu)
 {
     if (t8015_aic == NULL || cpu >= t8015_aic->cpus_cnt) {
@@ -406,16 +456,16 @@ void apple_aic_fast_ipi_clear(unsigned cpu)
     if (t8015_aic == NULL || cpu >= t8015_aic->cpus_cnt) {
         return;
     }
+    timer_del(t8015_aic->fast_ipi_timers[cpu]);
     t8015_aic->fast_ipi_pending[cpu] = 0;
+    t8015_aic->fast_ipi_nowake[cpu] = false;
     apple_aic_update(t8015_aic);
 }
 
 /*
- * A11 implements only SYS_APL_IPI_RR_GLOBAL_EL1. Its target consists of
- * RR_GLOBAL encodes target Aff0 in bits 3:0, Aff2 in bits 20:16,
- * and request type in bits 29:28. RR type 1 retracts a pending request;
- * immediate, deferred and nowake requests are currently delivered
- * immediately as a timing approximation.
+ * A11 implements only SYS_APL_IPI_RR_GLOBAL_EL1. RR_GLOBAL encodes target
+ * Aff0 in bits 3:0, Aff2 in bits 20:16, and request type in bits 29:28.
+ * Deferred delivery uses the global reference-clock countdown register.
  */
 void apple_aic_fast_ipi_request(uint64_t request)
 {
@@ -433,12 +483,43 @@ void apple_aic_fast_ipi_request(uint64_t request)
         uint64_t mpidr = t8015_aic->cpu_mpidr[cpu];
         unsigned aff0 = mpidr & 0xff;
         unsigned aff2 = (mpidr >> 16) & 0xff;
+        uint64_t delay_ns;
 
-        if (aff0 == target_cpu && aff2 == target_cluster) {
-            t8015_aic->fast_ipi_pending[cpu] = request_type == 1 ? 0 : 1;
-            apple_aic_update(t8015_aic);
-            return;
+        if (aff0 != target_cpu || aff2 != target_cluster) {
+            continue;
         }
+
+        timer_del(t8015_aic->fast_ipi_timers[cpu]);
+        t8015_aic->fast_ipi_pending[cpu] = 0;
+        t8015_aic->fast_ipi_nowake[cpu] = false;
+
+        switch (request_type) {
+        case 0: /* Immediate: deliver now and allow the target to wake. */
+            t8015_aic->fast_ipi_pending[cpu] = 1;
+            break;
+        case 1: /* Retract: cancel any pending or scheduled request. */
+            break;
+        case 2: /* Deferred: countdown is expressed in 24 MHz REFCLK ticks. */
+            if (t8015_ipi_countdown_ticks == 0) {
+                t8015_aic->fast_ipi_pending[cpu] = 1;
+            } else {
+                delay_ns = ((uint64_t)t8015_ipi_countdown_ticks *
+                            1000000000ULL + T8015_REFCLK_HZ - 1) /
+                           T8015_REFCLK_HZ;
+                timer_mod(t8015_aic->fast_ipi_timers[cpu],
+                          qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + delay_ns);
+            }
+            break;
+        case 3: /* Nowake: do not assert FIQ while the target is halted. */
+            t8015_aic->fast_ipi_pending[cpu] = 1;
+            t8015_aic->fast_ipi_nowake[cpu] = true;
+            break;
+        default:
+            break;
+        }
+
+        apple_aic_update(t8015_aic);
+        return;
     }
 }
 
@@ -492,6 +573,31 @@ AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
     return aic;
 }
 
+static void apple_aic_finalize(Object *obj)
+{
+    AppleAICState *aic = APPLE_AIC(obj);
+    unsigned cpu;
+
+    for (cpu = 0; cpu < aic->cpus_cnt; cpu++) {
+        timer_free(aic->fast_ipi_timers[cpu]);
+        g_free(aic->fast_ipi_timer_contexts[cpu]);
+    }
+    g_free(aic->fast_ipi_timers);
+    g_free(aic->fast_ipi_timer_contexts);
+    g_free(aic->fast_ipi_nowake);
+    g_free(aic->fast_ipi_pending);
+    g_free(aic->cpu_mpidr);
+    g_free(aic->cpus);
+    g_free(aic->target_cpu);
+    g_free(aic->sw_pending);
+    g_free(aic->mask);
+    g_free(aic->irq_level);
+    g_free(aic->ipi_pending);
+    g_free(aic->ipi_mask);
+    g_free(aic->irqs);
+    g_free(aic->chip.iomem);
+}
+
 static void apple_aic_realize(DeviceState *dev, Error **errp)
 {
     (void)dev;
@@ -517,6 +623,7 @@ static const TypeInfo apple_aic_info = {
     .name = TYPE_APPLE_AIC,
     .parent = TYPE_SYS_BUS_DEVICE,
     .instance_size = sizeof(AppleAICState),
+    .instance_finalize = apple_aic_finalize,
     .class_init = apple_aic_class_init,
 };
 
