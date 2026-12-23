@@ -25,6 +25,9 @@ jobs:
           filters: |
             boot:
               - 'src/boot.rs'
+              - 'src/main.rs'
+              - 'ci/build-d22-qemu.sh'
+              - 'patches/d22-qemu/**'
               - 'src/firmware.rs'
               - 'src/device_tree.rs'
               - 'src/apple_device_tree.rs'
@@ -104,7 +107,7 @@ jobs:
           retention-days: 30
 
   qemu-ios-16-5:
-    name: Build and boot iOS 16.5 in QEMU
+    name: Boot real iOS 16.5 userland in QEMU (HakiOS kernel)
     needs: detect-changes
     if: needs.detect-changes.outputs.boot == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
