@@ -407,8 +407,9 @@ void apple_aic_fast_ipi_clear(unsigned cpu)
  */
 void apple_aic_fast_ipi_request(uint64_t request)
 {
-    unsigned target_cpu = request & 0xff;
-    unsigned target_cluster = (request >> 16) & 0xff;
+    /* RR_GLOBAL target fields: Aff0[3:0], Aff2[20:16], type[29:28]. */
+    unsigned target_cpu = request & 0x0f;
+    unsigned target_cluster = (request >> 16) & 0x1f;
     unsigned request_type = (request >> 28) & 0x3;
     unsigned cpu;
 
