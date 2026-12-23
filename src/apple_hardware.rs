@@ -98,6 +98,39 @@ pub const REQUIRED_COMPONENTS: [&str; 15] = [
     "Host-to-guest recovery and exploit test interface",
 ];
 
+/// The D22 QEMU tree now contains a partial AIC v1 model. It supports the
+/// basic MMIO IRQ path but is not yet validated with an iOS guest or multicore.
+pub const PARTIAL_COMPONENTS: [&str; 1] = [
+    "Apple interrupt controller (AIC), timers and SMP release",
+];
+
+pub const fn is_partial_component(name: &str) -> bool {
+    let mut index = 0;
+    while index < PARTIAL_COMPONENTS.len() {
+        if const_str_eq(name, PARTIAL_COMPONENTS[index]) {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+const fn const_str_eq(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
 /// Kept false until a real T8015 QEMU machine exists and passes machine-level
 /// tests. The UI and installer must not advertise an iPhone X guest before then.
 pub const T8015_MACHINE_IMPLEMENTED: bool = false;
@@ -144,6 +177,16 @@ mod tests {
         assert!(!jailbreak_backend_ready());
         assert_eq!(implemented_component_count(), 0);
         assert_eq!(REQUIRED_COMPONENTS.len(), 15);
+    }
+
+    #[test]
+    fn partial_aic_model_is_not_counted_as_a_complete_hardware_block() {
+        assert!(is_partial_component(
+            "Apple interrupt controller (AIC), timers and SMP release"
+        ));
+        assert!(!is_partial_component("USB device controller and DFU protocol"));
+        assert_eq!(implemented_component_count(), 0);
+        assert!(!T8015_MACHINE_IMPLEMENTED);
     }
 
     #[test]
