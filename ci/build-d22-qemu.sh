@@ -303,6 +303,8 @@ new_cpu_block = """    // Instantiate the documented T8015 six-core topology. Th
                                  &error_abort);
         object_property_set_int(cpuobj, "mp-affinity", mpidr[cpu_index],
                                 &error_abort);
+        /* T8015 system counter is clocked at 24 MHz. */
+        object_property_set_int(cpuobj, "cntfrq", 24000000, &error_abort);
         object_property_set_bool(cpuobj, "has_el3", false, NULL);
         object_property_set_bool(cpuobj, "has_el2", false, NULL);
         if (cpu_index != 0) {
@@ -347,6 +349,18 @@ if "mc->default_cpus = 6;" not in machine:
         raise SystemExit("Could not locate D22 default CPU configuration")
     machine = machine.replace(marker, replacement, 1)
 machine_path.write_text(machine)
+
+# Keep the kernel's Apple timebase-frequency properties and CNTFRQ_EL0
+# consistent with the T8015 24 MHz always-on reference clock.
+xnu_path = Path(sys.argv[1]).parent / "xnu.c"
+xnu = xnu_path.read_text()
+old_freq = "uint64_t freq = 2000000;"
+new_freq = "uint64_t freq = 24000000;"
+if old_freq in xnu:
+    xnu = xnu.replace(old_freq, new_freq, 1)
+elif new_freq not in xnu:
+    raise SystemExit("Could not locate the D22 XNU timebase-frequency override")
+xnu_path.write_text(xnu)
 PY
 
 # Expand the T8015 AIC to all six CPU interfaces.
