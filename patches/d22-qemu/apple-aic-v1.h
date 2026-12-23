@@ -48,5 +48,7 @@ AppleAICState *create_apple_aic(hwaddr soc_base, unsigned cpus_cnt,
 void apple_aic_fast_ipi_request(uint64_t request);
 uint64_t apple_aic_fast_ipi_status(unsigned cpu);
 void apple_aic_fast_ipi_clear(unsigned cpu);
+uint64_t apple_aic_fast_ipi_countdown_read(void);
+void apple_aic_fast_ipi_countdown_write(uint64_t ticks);
 
 #endif
