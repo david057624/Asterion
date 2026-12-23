@@ -185,6 +185,10 @@ fn walk(node: &Node, path: &str, output: &mut Vec<HardwareNode>) -> Result<()> {
         || cpu_id.is_some() || cluster_id.is_some() || cluster_core_id.is_some()
         || cluster_type.is_some() || cpu_state.is_some() || main_cpus.is_some()
         || interrupt_cells.is_some() || aic_version.is_some() || ipid_mask_bytes.is_some()
+        // Keep nodes whose interrupt-routing properties use packed Apple
+        // encodings even when they cannot be reduced to a single u32.
+        || node.properties.contains_key("interrupt-parent")
+        || target_destinations_hex.is_some()
     {
         output.push(HardwareNode {
             path: path.to_owned(),
