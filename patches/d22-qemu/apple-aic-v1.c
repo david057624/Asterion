@@ -494,6 +494,7 @@ static void apple_aic_class_init(ObjectClass *c, void *data)
     DeviceClass *dc = DEVICE_CLASS(c);
     (void)data;
     dc->desc = "Apple T8015 AIC v1 (MMIO interrupt routing model)";
+    dc->user_creatable = true;
     dc->realize = apple_aic_realize;
     dc->reset = reset_apple_aic;
 }
