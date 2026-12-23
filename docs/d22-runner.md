@@ -75,7 +75,7 @@ python3 tools/d22-img4-extract.py d22-firmware/devicetree.im4p --lzfse
 python3 tools/d22-img4-extract.py d22-firmware/kernelcache.im4p --lzfse
 ```
 
-This produces `devicetree.img4.decoded` and `kernelcache.img4.decoded`.
+This produces `devicetree.im4p.decoded` and `kernelcache.im4p.decoded`.
 Pass the decoded device tree to the existing inspector:
 
 ```sh
