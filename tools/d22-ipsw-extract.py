@@ -145,15 +145,46 @@ def main() -> int:
                     continue
                 entry = archive.getinfo(member)
                 print(f"{label}: {member} ({entry.file_size:,} bytes)")
+                manifest_component = metadata["components"].get(label, {})
+                expected_hex = manifest_component.get("digest")
+                expected = bytes.fromhex(expected_hex) if expected_hex else None
+                algorithms = {20: "sha1", 32: "sha256", 48: "sha384"}
+                algorithm = algorithms.get(len(expected)) if expected else None
+                if expected and not algorithm:
+                    raise ValueError(
+                        f"{label}: unsupported BuildManifest digest length "
+                        f"({len(expected)} bytes); refusing to claim validation"
+                    )
+                digest = hashlib.new(algorithm or "sha256")
+                destination = None
+                target_context = None
                 if not args.list:
                     args.output.mkdir(parents=True, exist_ok=True)
                     destination = args.output / f"{label}.img4"
-                    digest = hashlib.sha256()
-                    with archive.open(member) as source, destination.open("wb") as target:
+                    target_context = destination.open("wb")
+                try:
+                    with archive.open(member) as source:
                         while chunk := source.read(1024 * 1024):
                             digest.update(chunk)
-                            target.write(chunk)
-                    print(f"  -> {destination}  SHA256 {digest.hexdigest()}")
+                            if target_context:
+                                target_context.write(chunk)
+                finally:
+                    if target_context:
+                        target_context.close()
+                actual_hex = digest.hexdigest()
+                if expected and digest.digest() != expected:
+                    if destination:
+                        destination.unlink(missing_ok=True)
+                    raise ValueError(
+                        f"{label}: BuildManifest {algorithm} digest mismatch; "
+                        f"expected {expected.hex()}, got {actual_hex}"
+                    )
+                if expected:
+                    print(f"  BuildManifest {algorithm.upper()} digest: verified")
+                else:
+                    print(f"  Archive SHA256: {actual_hex} (no manifest digest to verify)")
+                if destination:
+                    print(f"  -> {destination}")
 
             for label in ("kernelcache", "devicetree", "restore-ramdisk"):
                 if label not in selected:
