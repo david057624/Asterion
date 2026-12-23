@@ -147,7 +147,7 @@ p = Path("qemu/run.sh")
 s = p.read_text()
 base = "-accel tcg,tb-size=${{QEMU_TB_MB:-384}}"
 legacy = base + ",thread=multi"
-optimized = "-accel tcg,tb-size=${{QEMU_TB_MB:-1024}},thread=multi"
+optimized = "-accel tcg,tb-size=${{QEMU_TB_MB:-384}},thread=multi"
 if optimized not in s:
     if legacy in s:
         s = s.replace(legacy, optimized, 1)
@@ -254,7 +254,7 @@ echo "Asterion: launching Darwin 16.5 in QEMU."
 ASTERION_VCPUS="$(nproc)"
 if [ "$ASTERION_VCPUS" -gt 8 ]; then ASTERION_VCPUS=8; fi
 if [ "$ASTERION_VCPUS" -lt 4 ]; then ASTERION_VCPUS=4; fi
-echo "Asterion: using $ASTERION_VCPUS guest CPUs and a 1 GiB TCG translation cache."
+echo "Asterion: using $ASTERION_VCPUS guest CPUs and the conservative 384 MiB TCG translation cache."
 echo "This session can run for up to 24 hours. Close the QEMU window to end it sooner."
 echo "Input: hold/drag the mouse to touch; H = Home; L = Lock; Up/Down = volume."
 INSTANCE_SLOT={}
@@ -268,14 +268,14 @@ fi
 if env | grep -Eq '^(WAYLAND_DISPLAY|DISPLAY)='; then
   echo "Using the WSLg graphical display and virtual Ethernet networking."
   set +e
-  env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET GDK_BACKEND=x11 QEMU_SMP="$ASTERION_VCPUS" CMDLINE="cpus=$ASTERION_VCPUS" QEMU_TB_MB=1024 QEMU_TCG_THREAD=multi QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO="$AUDIO_BACKEND" qemu/run-darwin.sh 86400 -display gtk,zoom-to-fit=on </dev/null 2>&1 | tee logs/qemu.log
+  env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET GDK_BACKEND=x11 QEMU_SMP="$ASTERION_VCPUS" CMDLINE="cpus=$ASTERION_VCPUS" QEMU_TCG_THREAD=multi QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO="$AUDIO_BACKEND" qemu/run-darwin.sh 86400 -display gtk,zoom-to-fit=on </dev/null 2>&1 | tee logs/qemu.log
   qemu_status=$?
   set -e
 else
   echo "WSLg was not detected; using VNC at 127.0.0.1:5900."
   echo "Virtual Ethernet networking remains enabled; audio output is unavailable in this fallback."
   set +e
-  QEMU_SMP="$ASTERION_VCPUS" CMDLINE="cpus=$ASTERION_VCPUS" QEMU_TB_MB=1024 QEMU_TCG_THREAD=multi QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO=none qemu/run-darwin.sh 86400 -display vnc=127.0.0.1:0 </dev/null 2>&1 | tee logs/qemu.log
+  QEMU_SMP="$ASTERION_VCPUS" CMDLINE="cpus=$ASTERION_VCPUS" QEMU_TCG_THREAD=multi QEMU_INSTANCE="$INSTANCE_SLOT" QEMU_NET=1 QEMU_RAM_GB=7 AUDIO=none qemu/run-darwin.sh 86400 -display vnc=127.0.0.1:0 </dev/null 2>&1 | tee logs/qemu.log
   qemu_status=$?
   set -e
 fi
