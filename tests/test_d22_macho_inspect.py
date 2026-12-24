@@ -77,5 +77,23 @@ class D22MachOTests(unittest.TestCase):
             MODULE.inspect_thin(header + struct.pack("<II", 1, 4))
 
 
+    def test_vm_range_overflow_fails_loader_structure(self):
+        vmaddr = 0xFFFFFFFFFFFFFFF0
+        segment = struct.pack("<II16sQQQQiiII", MODULE.LC_SEGMENT_64, 72,
+                              b"__TEXT", vmaddr, 0x100, 0x180, 4,
+                              5, 5, 0, 0)
+        thread_size = 0x10 + 33 * 8
+        thread = bytearray(thread_size)
+        struct.pack_into("<II", thread, 0, MODULE.LC_UNIXTHREAD, thread_size)
+        struct.pack_into("<II", thread, 8, 6, 68)
+        struct.pack_into("<Q", thread, 0x10 + 32 * 8, vmaddr + 8)
+        commands = segment + thread
+        header = struct.pack("<IiiIIIII", MODULE.MH_MAGIC_64,
+                             MODULE.CPU_TYPE_ARM64, 0, 2, 2,
+                             len(commands), 0, 0)
+        report = MODULE.inspect_thin(header + commands + bytes(4))
+        self.assertFalse(report["d22_loader_check"]["segment_ranges_valid"])
+        self.assertFalse(report["d22_loader_check"]["structural_checks_pass"])
+
 if __name__ == "__main__":
     unittest.main()
