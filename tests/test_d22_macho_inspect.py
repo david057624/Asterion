@@ -46,6 +46,28 @@ class D22MachOTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not ARM64"):
             MODULE.inspect_thin(bad)
 
+
+    def test_report_d22_loader_entrypoint(self):
+        vmaddr = 0xFFFFFFF007004000
+        segment = struct.pack("<II16sQQQQiiII", MODULE.LC_SEGMENT_64, 72,
+                              b"__TEXT", vmaddr, 0x1000, 0x180, 4,
+                              5, 5, 0, 0)
+        thread_size = 0x10 + 33 * 8
+        thread = bytearray(thread_size)
+        struct.pack_into("<II", thread, 0, MODULE.LC_UNIXTHREAD, thread_size)
+        struct.pack_into("<II", thread, 8, 6, 68)
+        struct.pack_into("<Q", thread, 0x10 + 32 * 8, vmaddr + 0x100)
+        commands = segment + thread
+        header = struct.pack("<IiiIIIII", MODULE.MH_MAGIC_64,
+                             MODULE.CPU_TYPE_ARM64, 0, 2, 2,
+                             len(commands), 0, 0)
+        report = MODULE.inspect_thin(header + commands + bytes(4))
+        check = report["d22_loader_check"]
+        self.assertTrue(check["has_unixthread"])
+        self.assertTrue(check["entrypoint_in_segment"])
+        self.assertTrue(check["segment_ranges_valid"])
+        self.assertTrue(check["loader_compatible"])
+
     def test_reject_bad_load_command(self):
         header = struct.pack("<IiiIIIII", MODULE.MH_MAGIC_64,
                              MODULE.CPU_TYPE_ARM64, 0, 2, 1, 8, 0, 0)
