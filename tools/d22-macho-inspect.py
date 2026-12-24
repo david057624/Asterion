@@ -121,6 +121,13 @@ def inspect_thin(data: bytes) -> dict:
         )
     )
     encrypted = any(item["encrypted"] for item in encryption)
+    encryption_status = (
+        "encrypted" if encrypted else
+        "not-marked-encrypted" if encryption else "unknown-no-encryption-command"
+    )
+    structural_checks_pass = (
+        entrypoint is not None and entrypoint_in_segment and segment_ranges_valid
+    )
     return {
         "format": "thin 64-bit Mach-O",
         "cputype": f"0x{cputype & 0xffffffff:08x}",
@@ -139,10 +146,11 @@ def inspect_thin(data: bytes) -> dict:
             "entrypoint_vmaddr": entrypoint,
             "entrypoint_in_segment": entrypoint_in_segment,
             "segment_ranges_valid": segment_ranges_valid,
-            "encrypted": encrypted,
+            "encrypted": encrypted if encryption else None,
+            "encryption_status": encryption_status,
+            "structural_checks_pass": structural_checks_pass,
             "loader_compatible": (
-                entrypoint is not None and entrypoint_in_segment
-                and segment_ranges_valid and not encrypted
+                structural_checks_pass and not encrypted if encryption else None
             ),
             "note": (
                 "Structural compatibility only; this does not prove that XNU "
