@@ -56,17 +56,9 @@ require_file "NVRAM proxy" "$NVRAM"
 nvram_bytes="$(wc -c < "$NVRAM" | tr -d ' ')"
 [[ "$nvram_bytes" -ge 8192 ]] || fail "NVRAM proxy must contain at least 8192 bytes (found $nvram_bytes)."
 
-# The D22 loader scans for a 64-bit Mach-O header. Reject obviously wrong
-# input before entering the legacy loader, which assumes a valid kernelcache.
-python3 - "$KERNELCACHE" <<'PY'
-from pathlib import Path
-import sys
-
-data = Path(sys.argv[1]).read_bytes()
-magic = b"\xcf\xfa\xed\xfe"  # MH_MAGIC_64, little-endian
-if data.find(magic) < 0:
-    raise SystemExit("D22 preflight: kernelcache has no 64-bit Mach-O header; supply a decrypted kernelcache.")
-PY
+# Validate the exact thin Mach-O structure consumed by the pinned loader.
+# Unknown encryption metadata is reported as a warning, never as proof of plaintext.
+python3 tools/d22-macho-inspect.py "$KERNELCACHE" --check-d22-loader >/dev/null
 
 printf 'D22 machine: iPhone X / T8015 direct-kernel bring-up\n'
 printf 'CPU topology: 4 Mistral + 2 Monsoon (A57 TCG execution backend)\n'
