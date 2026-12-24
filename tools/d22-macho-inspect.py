@@ -15,6 +15,9 @@ FAT_MAGIC_64 = 0xCAFEBABF
 FAT_CIGAM = 0xBEBAFECA
 FAT_CIGAM_64 = 0xBFBAFECA
 LC_SEGMENT_64 = 0x19
+LC_UNIXTHREAD = 0x5
+LC_ENCRYPTION_INFO = 0x21
+LC_ENCRYPTION_INFO_64 = 0x2C
 
 
 def parse_fat(data: bytes) -> list[dict]:
@@ -69,6 +72,8 @@ def inspect_thin(data: bytes) -> dict:
     cursor = 32
     commands = []
     segments = []
+    entrypoint = None
+    encryption = []
     for index in range(ncmds):
         if cursor + 8 > 32 + sizeofcmds:
             raise ValueError("truncated Mach-O load command")
@@ -82,14 +87,40 @@ def inspect_thin(data: bytes) -> dict:
             raw_name = data[cursor + 8:cursor + 24].split(b"\0", 1)[0]
             name = raw_name.decode("ascii", "replace")
             vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<QQQQ", data, cursor + 24)
+            file_range_valid = fileoff <= len(data) and filesize <= len(data) - fileoff
             segments.append({
                 "name": name, "vmaddr": vmaddr, "vmsize": vmsize,
                 "fileoff": fileoff, "filesize": filesize,
-                "file_range_valid": fileoff <= len(data) and filesize <= len(data) - fileoff,
+                "file_range_valid": file_range_valid,
+                "size_valid": filesize <= vmsize,
+            })
+        elif cmd == LC_UNIXTHREAD:
+            # The pinned D22 loader reads the ARM64 PC from cmd + 0x10 + 32*8.
+            if cmdsize < 0x10 + 33 * 8:
+                raise ValueError("LC_UNIXTHREAD is too small for the D22 loader's ARM64 PC read")
+            entrypoint = struct.unpack_from("<Q", data, cursor + 0x10 + 32 * 8)[0]
+        elif cmd in (LC_ENCRYPTION_INFO, LC_ENCRYPTION_INFO_64):
+            if cmdsize < 20:
+                raise ValueError("truncated Mach-O encryption-info command")
+            cryptoff, cryptsize, cryptid = struct.unpack_from("<III", data, cursor + 8)
+            encryption.append({
+                "cryptoff": cryptoff, "cryptsize": cryptsize, "cryptid": cryptid,
+                "encrypted": cryptid != 0,
+                "crypt_range_valid": cryptoff <= len(data) and cryptsize <= len(data) - cryptoff,
             })
         cursor += cmdsize
     if cursor != 32 + sizeofcmds:
         raise ValueError("Mach-O load commands do not consume sizeofcmds exactly")
+    segment_ranges_valid = all(
+        seg["file_range_valid"] and seg["size_valid"] for seg in segments
+    )
+    entrypoint_in_segment = (
+        entrypoint is not None and any(
+            seg["vmaddr"] <= entrypoint < seg["vmaddr"] + seg["vmsize"]
+            for seg in segments
+        )
+    )
+    encrypted = any(item["encrypted"] for item in encryption)
     return {
         "format": "thin 64-bit Mach-O",
         "cputype": f"0x{cputype & 0xffffffff:08x}",
@@ -102,6 +133,22 @@ def inspect_thin(data: bytes) -> dict:
         "file_bytes": len(data),
         "load_commands": commands,
         "segments": segments,
+        "encryption_info": encryption,
+        "d22_loader_check": {
+            "has_unixthread": entrypoint is not None,
+            "entrypoint_vmaddr": entrypoint,
+            "entrypoint_in_segment": entrypoint_in_segment,
+            "segment_ranges_valid": segment_ranges_valid,
+            "encrypted": encrypted,
+            "loader_compatible": (
+                entrypoint is not None and entrypoint_in_segment
+                and segment_ranges_valid and not encrypted
+            ),
+            "note": (
+                "Structural compatibility only; this does not prove that XNU "
+                "will boot or that the device tree and machine model are correct."
+            ),
+        },
     }
 
 
