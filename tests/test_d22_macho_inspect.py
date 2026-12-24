@@ -66,7 +66,9 @@ class D22MachOTests(unittest.TestCase):
         self.assertTrue(check["has_unixthread"])
         self.assertTrue(check["entrypoint_in_segment"])
         self.assertTrue(check["segment_ranges_valid"])
-        self.assertTrue(check["loader_compatible"])
+        self.assertTrue(check["structural_checks_pass"])
+        self.assertIsNone(check["loader_compatible"])
+        self.assertEqual(check["encryption_status"], "unknown-no-encryption-command")
 
     def test_reject_bad_load_command(self):
         header = struct.pack("<IiiIIIII", MODULE.MH_MAGIC_64,
