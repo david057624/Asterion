@@ -93,6 +93,7 @@ def inspect_thin(data: bytes) -> dict:
                 "fileoff": fileoff, "filesize": filesize,
                 "file_range_valid": file_range_valid,
                 "size_valid": filesize <= vmsize,
+                "vm_range_valid": vmaddr <= 0xFFFFFFFFFFFFFFFF - vmsize,
             })
         elif cmd == LC_UNIXTHREAD:
             # The pinned D22 loader reads the ARM64 PC from cmd + 0x10 + 32*8.
@@ -112,7 +113,7 @@ def inspect_thin(data: bytes) -> dict:
     if cursor != 32 + sizeofcmds:
         raise ValueError("Mach-O load commands do not consume sizeofcmds exactly")
     segment_ranges_valid = all(
-        seg["file_range_valid"] and seg["size_valid"] for seg in segments
+        seg["file_range_valid"] and seg["size_valid"] and seg["vm_range_valid"] for seg in segments
     )
     entrypoint_in_segment = (
         entrypoint is not None and any(
@@ -166,6 +167,8 @@ def main() -> int:
     parser.add_argument("--extract-arm64", type=Path, metavar="OUTPUT",
                         help="extract the ARM64 slice from a universal binary")
     parser.add_argument("--json", type=Path, help="also write the inspection report")
+    parser.add_argument("--check-d22-loader", action="store_true",
+                        help="fail unless input is a structurally safe thin ARM64 Mach-O for the pinned D22 loader")
     args = parser.parse_args()
     try:
         raw = args.input.read_bytes()
@@ -193,6 +196,16 @@ def main() -> int:
             report["arm64"] = inspect_thin(raw)
             if args.extract_arm64:
                 raise ValueError("--extract-arm64 is only valid for a universal/FAT binary")
+        if args.check_d22_loader:
+            check = report["arm64"]["d22_loader_check"]
+            if not check["structural_checks_pass"]:
+                raise ValueError("D22 loader preflight failed: missing/invalid LC_UNIXTHREAD entrypoint or invalid segment ranges")
+            if check["encryption_status"] == "encrypted":
+                raise ValueError("D22 loader preflight failed: Mach-O is marked encrypted")
+            if check["encryption_status"] == "unknown-no-encryption-command":
+                print("D22 loader preflight: WARNING: no encryption-info command; plaintext status remains unverified.", file=sys.stderr)
+            else:
+                print("D22 loader preflight: structural checks passed; encryption metadata says not marked encrypted.", file=sys.stderr)
         rendered = json.dumps(report, indent=2)
         print(rendered)
         if args.json:
