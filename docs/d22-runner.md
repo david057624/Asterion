@@ -12,7 +12,7 @@ The launcher expects user-supplied, already extracted firmware files:
 - The trust-cache payload in the format expected by the D22 loader.
 - An NVRAM proxy blob of at least 8192 bytes.
 
-No Apple firmware, decryption keys, tickets, or device-specific data are included in the repository. The launcher checks that all files exist, are non-empty, and that the kernelcache contains a 64-bit Mach-O header before starting QEMU.
+No Apple firmware, decryption keys, tickets, or device-specific data are included in the repository. The launcher checks that all files exist and are non-empty, then runs the D22 Mach-O inspector in strict loader-preflight mode. This requires a thin ARM64 Mach-O, an `LC_UNIXTHREAD` entry point inside a mapped segment, valid file/virtual segment ranges, and no encryption command explicitly marking the image encrypted. If encryption metadata is absent, the preflight warns that plaintext status is unknown; it does not claim the image is decrypted.
 
 ## Run
 
