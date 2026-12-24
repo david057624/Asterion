@@ -173,10 +173,13 @@ def main() -> int:
     try:
         raw = args.input.read_bytes()
         report = {"input": str(args.input), "input_bytes": len(raw)}
-        if len(raw) >= 4 and raw[:4] in (
+        is_fat = len(raw) >= 4 and raw[:4] in (
             b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf",
             b"\xbe\xba\xfe\xca", b"\xbf\xba\xfe\xca",
-        ):
+        )
+        if args.check_d22_loader and is_fat:
+            raise ValueError("--check-d22-loader requires the extracted thin ARM64 Mach-O, not a universal/FAT file")
+        if is_fat:
             arches = parse_fat(raw)
             report["format"] = "universal/FAT Mach-O"
             report["architectures"] = arches
