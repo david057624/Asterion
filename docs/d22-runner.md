@@ -117,3 +117,11 @@ file d22-firmware/kernelcache.arm64
 The inspector checks FAT slice bounds, ARM64 CPU type, the 64-bit Mach-O
 header, and load-command bounds. It does not decrypt or modify the kernel.
 
+The inspector also reports the pinned D22 loader's additional assumptions:
+an `LC_UNIXTHREAD` ARM64 entry point, whether that entry point lies
+inside a mapped segment, and whether segment file ranges and sizes are safe
+for the loader's copy loop. It reports Mach-O encryption metadata when present.
+If no encryption-info command exists, encryption status is reported as
+unknown—not as proof that the kernel is decrypted. A passing structural
+check is not a bootability guarantee.
+
