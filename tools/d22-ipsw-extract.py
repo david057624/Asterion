@@ -16,7 +16,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 TARGET_PRODUCTS = {"iPhone10,3", "iPhone10,6"}
-TARGET_BOARD_PREFIX = "d22"
+
 COMPONENTS = {
     "KernelCache": "kernelcache",
     "RestoreKernelCache": "restore-kernelcache",
@@ -57,6 +57,8 @@ def main() -> int:
     parser.add_argument("ipsw", type=Path)
     parser.add_argument("-o", "--output", type=Path, default=Path("d22-firmware"))
     parser.add_argument("--list", action="store_true", help="list selected assets without extracting")
+    parser.add_argument("--board", choices=("d22ap", "d221ap"),
+                        help="require this exact DeviceClass in the restore manifest")
     args = parser.parse_args()
 
     if not args.ipsw.is_file():
@@ -81,14 +83,15 @@ def main() -> int:
 
             # ProductType is stored at manifest level. Individual D22 board
             # names are lowercase (d221ap and d22ap).
+            boards = {args.board} if args.board else {"d22ap", "d221ap"}
             matches = [
                 identity for identity in identities
                 if str(identity.get("Info", {}).get("DeviceClass", "")).lower()
-                .startswith(TARGET_BOARD_PREFIX)
+                in boards
             ]
             if not matches:
                 raise ValueError(
-                    f"No D22 board identity found; supported products are "
+                    f"No {args.board or 'D22'} board identity found; supported products are "
                     f"{', '.join(sorted(supported_products))}."
                 )
 

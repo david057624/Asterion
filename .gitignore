@@ -2,3 +2,5 @@
 *.ipsw
 *.dSYM
 .DS_Store
+/d22-qemu-logs/
+__pycache__/

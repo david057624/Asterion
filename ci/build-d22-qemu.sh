@@ -3,6 +3,7 @@ set -Eeuo pipefail
 
 # Build the upstream D22/D221 QEMU research machine in an isolated CI workspace.
 # This does not install or replace the system QEMU binary.
+export GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-$PWD}"
 readonly REPO_URL="https://github.com/KpwnZ/d22-qemu.git"
 readonly PINNED_COMMIT="4d7ed4c98fd9f0ac8b28e02392fa21f0123d35e1"
 readonly SOURCE_DIR="${RUNNER_TEMP:-/tmp}/asterion-d22-qemu-src"
@@ -262,6 +263,12 @@ static void aarch64_apple_mistral_initfn(Object *obj)
 
     aarch64_a57_initfn(obj);
     cpu = ARM_CPU(obj);
+    /* XNU 20F66 uses LSE atomics (LDADD, CASAL) during early boot. */
+    cpu->isar.id_aa64isar0 = FIELD_DP64(cpu->isar.id_aa64isar0,
+                                       ID_AA64ISAR0, ATOMIC, 2);
+    /* Privileged Access Never is enabled by XNU before platform init. */
+    cpu->isar.id_aa64mmfr1 = FIELD_DP64(cpu->isar.id_aa64mmfr1,
+                                       ID_AA64MMFR1, PAN, 1);
     cpu->dtb_compatible = "apple,mistral";
     cpu->midr = 0x610f0990;
     /* XNU APPLEMONSOON cache definitions: 32K D / 48K I / 1M L2. */
@@ -279,6 +286,12 @@ static void aarch64_apple_monsoon_initfn(Object *obj)
 
     aarch64_a57_initfn(obj);
     cpu = ARM_CPU(obj);
+    /* XNU 20F66 uses LSE atomics (LDADD, CASAL) during early boot. */
+    cpu->isar.id_aa64isar0 = FIELD_DP64(cpu->isar.id_aa64isar0,
+                                       ID_AA64ISAR0, ATOMIC, 2);
+    /* Privileged Access Never is enabled by XNU before platform init. */
+    cpu->isar.id_aa64mmfr1 = FIELD_DP64(cpu->isar.id_aa64mmfr1,
+                                       ID_AA64MMFR1, PAN, 1);
     cpu->dtb_compatible = "apple,monsoon";
     cpu->midr = 0x610f0890;
     /* XNU APPLEMONSOON cache definitions: 64K D / 96K I / 8M L2. */
@@ -532,6 +545,13 @@ echo "Installed Apple MIDR CPU identities and six-core T8015 MPIDR topology (sec
 
 # Harden the legacy direct-kernel loader: reject missing/truncated firmware
 # cleanly and bound the Mach-O header search to the supplied file.
+# On Win64, unsigned long is 32 bits. XNU reads six 64-bit video fields
+# even when headless. A shorter struct shifts deviceTreeP and CommandLine.
+sed -i '/^struct XNU_Boot_Video {/,/^};/s/unsigned long/uint64_t/g' \
+    "$SOURCE_DIR/include/hw/arm/xnu.h"
+sed -i '/^} boot_args;/a _Static_assert(offsetof(boot_args, deviceTreeP) == 96, "D22 boot_args ABI");' \
+    "$SOURCE_DIR/include/hw/arm/xnu.h"
+
 python3 - "$SOURCE_DIR/hw/arm/xnu.c" "$SOURCE_DIR/hw/arm/t8015-idevice.c" <<'PY'
 from pathlib import Path
 import sys
@@ -589,6 +609,27 @@ if old_tc in xnu:
     xnu = xnu.replace(old_tc, new_tc, 1)
 elif new_tc not in xnu:
     raise SystemExit("Could not locate D22 trustcache placement")
+old_proxy = '''    prop = arm_get_xnu_devicetree_prop(node, "nvram-proxy-data");
+    memset(prop->value, 0, prop->length);
+    memcpy(prop->value, nvram_proxy_data, 8192);'''
+new_proxy = '''    /* The restore DT leaves bank dimensions at zero. Model a single
+     * 8 KiB bank matching the proxy that this loader actually supplies. */
+    const uint32_t bank_size = 8192, bank_count = 1;
+    XNUDTProp *size_prop = arm_get_xnu_devicetree_prop(node, "nvram-bank-size");
+    XNUDTProp *count_prop = arm_get_xnu_devicetree_prop(node, "nvram-bank-count");
+    prop = arm_get_xnu_devicetree_prop(node, "nvram-proxy-data");
+    if (!prop || prop->length != bank_size ||
+        !size_prop || size_prop->length != sizeof(bank_size) ||
+        !count_prop || count_prop->length != sizeof(bank_count)) {
+        error_report("D22: expected one 8192-byte NVRAM proxy and bank metadata");
+        exit(1);
+    }
+    memcpy(size_prop->value, &bank_size, sizeof(bank_size));
+    memcpy(count_prop->value, &bank_count, sizeof(bank_count));
+    memcpy(prop->value, nvram_proxy_data, bank_size);'''
+if old_proxy not in xnu:
+    raise SystemExit("Could not find D22 NVRAM proxy initialization")
+xnu = xnu.replace(old_proxy, new_proxy, 1)
 xnu_path.write_text(xnu)
 
 machine = machine_path.read_text()
@@ -627,7 +668,7 @@ if old_nvram in machine:
 elif new_nvram not in machine:
     raise SystemExit("Could not locate D22 NVRAM/device-tree unchecked reads")
 call = "    xnu_init_memory(&s->bootinfo, s, devicetree, (const uint8_t *)nvram_proxy_data, &entry, as, sysmem, &s->pc_pa, &s->bootargs_pa);"
-guarded = """    if (xnu_init_memory(&s->bootinfo, s, devicetree,
+guarded = """    if (xnu_init_memory(&s->bootinfo, machine, devicetree,
                         (const uint8_t *)nvram_proxy_data, &entry, as,
                         sysmem, &s->pc_pa, &s->bootargs_pa) < 0) {
         error_report("D22: XNU kernel loader rejected the supplied firmware");
@@ -651,6 +692,31 @@ fi
 
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
+
+# Native headless Windows build from an MSYS2 UCRT64 shell. Reuse all
+# machine patches above and fetch the keymap revision pinned by the fork.
+if [[ "${MSYSTEM:-}" == UCRT64 ]]; then
+    keymap="$(git -C "$SOURCE_DIR" rev-parse HEAD:ui/keycodemapdb)"
+    curl -fsSL "https://codeload.github.com/qemu/keycodemapdb/tar.gz/$keymap" |
+        tar xz --strip-components=1 -C "$SOURCE_DIR/ui/keycodemapdb"
+    "$SOURCE_DIR/configure" --target-list=aarch64-softmmu \
+        --with-git-submodules=ignore --disable-werror --disable-gtk \
+        --disable-sdl --disable-opengl --disable-slirp --disable-capstone \
+        --disable-tools --disable-docs --disable-vnc \
+        --extra-cflags="-O0 -std=gnu11 ${D22_EXTRA_CFLAGS:-}" \
+        --extra-ldflags="${D22_EXTRA_LDFLAGS:-}" 2>&1 | tee "$LOG_DIR/configure.log"
+    ninja -j"${D22_JOBS:-4}" qemu-system-aarch64.exe 2>&1 | tee "$LOG_DIR/build.log"
+    QEMU="$BUILD_DIR/qemu-system-aarch64.exe"
+    "$QEMU" -machine help > "$LOG_DIR/machines.txt"
+    grep -Fq d22-idevice "$LOG_DIR/machines.txt"
+    mkdir -p "$LOG_DIR/D22"
+    cp "$QEMU" "$LOG_DIR/D22/"
+    ldd "$QEMU" > "$LOG_DIR/ldd.txt"
+    awk '$3 ~ /\/ucrt64\/bin\// {print $3}' "$LOG_DIR/ldd.txt" |
+        while read -r dll; do cp "$dll" "$LOG_DIR/D22/"; done
+    echo "Native D22 build ready in $LOG_DIR/D22"
+    exit 0
+fi
 
 # D22's original fork is based on QEMU 6.1.94. Disable optional host UI and
 # integration libraries to make this a deterministic headless build check.

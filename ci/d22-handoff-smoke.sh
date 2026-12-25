@@ -20,7 +20,7 @@ NVRAM="$WORK/nvram-proxy"
 LOG="$WORK/d22-handoff.log"
 
 # A tiny, structurally valid ARM64 Mach-O with one executable segment and a
-# WFI entry point. This tests the D22 loader and real D22 device-tree handoff;
+# UART probe at the entry point. This tests the D22 loader and real D22 device-tree handoff;
 # it is deliberately NOT an Apple kernel and cannot boot iOS.
 python3 - "$KERNEL" "$RAMDISK" "$TRUSTCACHE" "$NVRAM" <<'PY'
 import struct
@@ -35,10 +35,29 @@ entry = vmaddr
 segment_size = 0x1000
 file_offset = 0x1000
 
+# The D22 reset callback supplies boot_args in x0. Only print the marker
+# after reading Revision=2 and Version=2 from guest RAM. UART0 is at
+# arm-io base 0x200000000 + reg 0x2e600000 on D22AP (UTXH offset 0x20).
+code = [
+    0xB9400003,  # ldr w3, [x0]
+    0x52800044,  # movz w4, #2
+    0x72A00044,  # movk w4, #2, lsl #16
+    0x6B04007F,  # cmp w3, w4
+    0x54000001,  # b.ne park (patched below)
+    0xD2C00041,  # movz x1, #2, lsl #32
+    0xF2A5CC01,  # movk x1, #0x2e60, lsl #16
+]
+for byte in b"ASTERION_D22_GUEST_ENTRY_OK\n":
+    code.append(0x52800002 | (byte << 5))  # movz w2, #byte
+    code.append(0xB9002022)                # str w2, [x1, #0x20]
+code[4] |= (len(code) - 4) << 5
+code.extend([0xD503207F, 0x17FFFFFF])  # park: wfi; b park
+payload = struct.pack(f"<{len(code)}I", *code)
+
 segment = struct.pack(
     "<II16sQQQQiiII",
     0x19, 72, b"__TEXT\0",
-    vmaddr, segment_size, file_offset, 4,
+    vmaddr, segment_size, file_offset, len(payload),
     7, 5, 0, 0,
 )
 registers = [0] * 34
@@ -50,7 +69,7 @@ header = struct.pack(
 )
 image = header + segment + thread
 image += b"\0" * (file_offset - len(image))
-image += struct.pack("<I", 0xD503207F)  # AArch64 WFI
+image += payload
 kernel.write_bytes(image)
 ramdisk.write_bytes(bytes(4096))
 trustcache.write_bytes(b"\0" * 32)
@@ -58,12 +77,13 @@ nvram.write_bytes(b"\0" * 8192)
 PY
 
 ram_bytes=3221225472
+: > "$LOG"
 set +e
 timeout --signal=TERM --kill-after=3s 8s "$QEMU" \
     -M "d22-idevice,kernelcache=$KERNEL,devicetree=$DTB,ramdisk=$RAMDISK,trustcache=$TRUSTCACHE,nvram=$NVRAM,bootargs=serial=3,ram-size=$ram_bytes" \
     -accel tcg,thread=multi,tb-size=256 \
     -cpu apple-mistral -smp 6 -m 3G \
-    -S -display none -serial "file:$LOG" -monitor none -no-reboot \
+    -display none -serial "file:$LOG" -monitor none -no-reboot \
     >"$WORK/d22-handoff.stdout" 2>&1
 status=$?
 set -e
@@ -80,66 +100,20 @@ if ! grep -Fq "[*] arm_load_macho: done" "$WORK/d22-handoff.stdout"; then
     exit 1
 fi
 
-if [[ "$status" -eq 139 ]]; then
-    echo "WARNING: QEMU segfaulted after the synthetic loader marker; post-loader initialization needs diagnosis." >&2
-fi
 echo "ASTERION_D22_SYNTHETIC_KERNEL_HANDOFF_MARKER_SEEN"
-
-# Capture a symbolized backtrace for the post-loader crash. This is diagnostic
-# only: the current smoke does not claim that the guest XNU entrypoint ran.
-if command -v gdb >/dev/null 2>&1; then
-    set +e
-    timeout --signal=TERM --kill-after=3s 25s gdb -q -batch \
-        -ex "set pagination off" \
-        -ex "set confirm off" \
-        -ex run \
-        -ex "frame 0" \
-        -ex 'printf "PMGR_NODE=%p nprops=%u properties=%p children=%p\n", node, node->nprops, node->properties, node->children' \
-        -ex "p/x node->properties->data" \
-        -ex "p/x node->properties->next->data" \
-        -ex "p/x node->properties->next->next->data" \
-        -ex "thread apply all bt full" \
-        --args "$QEMU" \
-        -M "d22-idevice,kernelcache=$KERNEL,devicetree=$DTB,ramdisk=$RAMDISK,trustcache=$TRUSTCACHE,nvram=$NVRAM,bootargs=serial=3,ram-size=$ram_bytes" \
-        -accel tcg,thread=multi,tb-size=256 \
-        -cpu apple-mistral -smp 6 -m 3G \
-        -S -display none -serial none -monitor none -no-reboot \
-        >"$WORK/d22-post-loader-gdb.txt" 2>&1
-    gdb_status=$?
-    set -e
-    cat "$WORK/d22-post-loader-gdb.txt"
-    if ! grep -Eq "received signal SIGSEGV|Program received signal SIGSEGV|exited with code|exited normally" "$WORK/d22-post-loader-gdb.txt"; then
-        echo "GDB did not capture a conclusive post-loader termination." >&2
-    fi
-    echo "ASTERION_D22_GDB_DIAGNOSTICS_CAPTURED (gdb exit $gdb_status)"
+if ! grep -Fxq "ASTERION_D22_GUEST_ENTRY_OK" "$LOG"; then
+    echo "D22 guest did not confirm boot_args and UART0 execution." >&2
+    exit 1
 fi
 
-# If CI supplied the real, decompressed ARM64 kernelcache, exercise the same
-# loader with it. Ancillary images remain synthetic because this test isolates
-# the kernelcache mapping/entrypoint handoff; it does not claim an iOS boot.
+# A CPU trace at LC_UNIXTHREAD proves kernel entry. A panic remains a
+# diagnostic result and is never a claim that iOS reached userspace.
 if [[ -n "$REAL_KERNEL" ]]; then
-    real_log="$WORK/d22-real-kernel-handoff.stdout"
-    set +e
-    timeout --signal=TERM --kill-after=3s 20s "$QEMU" \
-        -M "d22-idevice,kernelcache=$REAL_KERNEL,devicetree=$DTB,ramdisk=$RAMDISK,trustcache=$TRUSTCACHE,nvram=$NVRAM,bootargs=serial=3,ram-size=$ram_bytes" \
-        -accel tcg,thread=multi,tb-size=256 \
-        -cpu apple-mistral -smp 6 -m 3G \
-        -S -display none -serial "file:$WORK/d22-real-kernel-handoff.log" -monitor none -no-reboot \
-        >"$real_log" 2>&1
-    real_status=$?
-    set -e
-    cat "$real_log"
-    cat "$WORK/d22-real-kernel-handoff.log" 2>/dev/null || true
-    if [[ "$real_status" -ne 124 && "$real_status" -ne 137 ]]; then
-        echo "D22 real-kernel loader smoke exited unexpectedly (status $real_status)." >&2
+    python3 "$(dirname "$0")/../tools/d22-boot.py" \
+        --qemu "$QEMU" --kernel "$REAL_KERNEL" --tree "$DTB" --logs "$WORK"
+    if ! grep -Fq "iBoot version: D22-QEMU loader" "$WORK/d22-serial.log"; then
+        echo "XNU did not report the D22 loader on UART0." >&2
         exit 1
     fi
-    if ! grep -Fq "[*] arm_load_macho: done" "$real_log"; then
-        echo "D22 XNU loader did not complete the real kernelcache handoff." >&2
-        exit 1
-    fi
-    if [[ "$real_status" -eq 139 ]]; then
-        echo "WARNING: QEMU segfaulted after the real-kernel loader marker; XNU execution was not validated." >&2
-    fi
-    echo "ASTERION_D22_REAL_KERNELCACHE_HANDOFF_MARKER_SEEN"
+    echo "ASTERION_D22_REAL_KERNEL_ENTRY_SEEN"
 fi

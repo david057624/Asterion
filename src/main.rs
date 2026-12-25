@@ -1,6 +1,7 @@
 mod apple_hardware;
 
 use anyhow::Context;
+mod d22;
 mod devices;
 mod firmware;
 mod instances;
@@ -39,6 +40,7 @@ enum Page {
 }
 
 enum WorkerMessage {
+    EntryTest(Result<String, String>),
     Catalog(Result<Vec<FirmwareRelease>, String>),
     Downloaded(Result<(PathBuf, FirmwareInfo, FirmwareRelease), String>),
     InstanceCreated(Result<Instance, String>),
@@ -244,11 +246,18 @@ impl AsterionApp {
         });
     }
 
-    fn start_instance_boot(&mut self, _instance: Instance) {
-        self.status = "D22 boot is not available yet".into();
-        self.error = Some(
-            "Asterion is still bringing up the native iPhone X QEMU machine. No genuine iOS kernel has booted yet.".into(),
-        );
+    fn start_instance_boot(&mut self, instance: Instance) {
+        if self.booting_instance.is_some() || !d22::supports(&instance) {
+            return;
+        }
+        self.error = None;
+        self.booting_instance = Some(instance.id.clone());
+        self.status = "Preparing D22 firmware and testing XNU entry...".into();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = d22::test_entry(&instance).map_err(|error| format!("{error:#}"));
+            let _ = sender.send(WorkerMessage::EntryTest(result));
+        });
     }
 
     fn check_for_updates(&mut self) {
@@ -315,6 +324,26 @@ impl AsterionApp {
                         Err(error) => {
                             self.error = Some(format!("Could not create instance: {error}"));
                             self.status = "Instance creation failed".into();
+                        }
+                    }
+                }
+                WorkerMessage::EntryTest(result) => {
+                    let id = self.booting_instance.take();
+                    match result {
+                        Ok(summary) => {
+                            self.status = summary.clone();
+                            if let Some(item) = self.instances.iter_mut()
+                                .find(|item| Some(&item.id) == id.as_ref())
+                            {
+                                item.boot_status = summary;
+                                if let Err(error) = save_instance(item) {
+                                    self.error = Some(format!("Could not save test result: {error:#}"));
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            self.status = "D22 entry test failed".into();
+                            self.error = Some(error);
                         }
                     }
                 }
@@ -579,7 +608,7 @@ impl AsterionApp {
     fn render_instances(&mut self, ui: &mut egui::Ui) {
         section_title(ui, "Workspace / Instances", "Saved instances");
         ui.label(muted("Each instance has its own firmware, system files, logs and tools folder."));
-        ui.label(muted("Boot is currently supported for iPhone X (iPhone10,3) running iOS 16.5 build 20F66. Other instances remain stored but cannot boot yet."));
+        ui.label(muted("The experimental XNU entry test targets iPhone X (iPhone10,3), iOS 16.5 build 20F66."));
         ui.add_space(12.0);
 
         ui.horizontal(|ui| {
@@ -611,12 +640,10 @@ impl AsterionApp {
                         )));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let running = false;
-                        let booting = self.booting_instance.as_deref() == Some(instance.id.as_str());
-                        if false {
-                            let label = if booting { "Preparing…" } else if running { "Running" } else { "▶ Boot iOS" };
-                            let enabled = !running && !booting && self.booting_instance.is_none();
-                            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                        if d22::supports(&instance) {
+                            let busy = self.booting_instance.as_deref() == Some(instance.id.as_str());
+                            let label = if busy { "Testing XNU..." } else { "Test XNU boot" };
+                            if ui.add_enabled(self.booting_instance.is_none(), egui::Button::new(label)).clicked() {
                                 self.selected_instance = Some(instance.id.clone());
                                 self.start_instance_boot(instance.clone());
                             }
@@ -630,13 +657,22 @@ impl AsterionApp {
                 });
                 ui.horizontal_wrapped(|ui| {
                     status_pill(ui, if instance.signed { "SIGNED" } else { "UNSIGNED" }, !instance.signed);
-                    if false {
-                        status_pill(ui, "BOOT PROFILE AVAILABLE", false);
+                    if d22::supports(&instance) {
+                        status_pill(ui, "D22 ENTRY TEST", false);
                     } else {
                         status_pill(ui, "FIRMWARE NOT YET BOOTABLE", true);
                     }
-                    ui.label(muted(&instance.boot_status));
                 });
+                if self.booting_instance.as_deref() == Some(instance.id.as_str()) {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(muted("Checking firmware and tracing kernel entry..."));
+                    });
+                } else if instance.boot_status == "QEMU running" {
+                    ui.label(muted("Previous session recorded QEMU running. Current state unknown."));
+                } else {
+                    ui.label(muted(&instance.boot_status));
+                }
             });
         }
 
@@ -652,7 +688,6 @@ impl AsterionApp {
                 ui.label(muted(format!("Device: {} · {}", instance.device_name, instance.soc)));
                 ui.label(muted(format!("Firmware: iOS {} · {}", instance.ios_version, instance.build)));
                 ui.label(muted(format!("Folder: {}", instance.root_dir().display())));
-                let running = false;
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Open instance folder").clicked() {
                         open_path(&instance.root_dir());
@@ -668,50 +703,14 @@ impl AsterionApp {
                             self.install_message = format!("No jailbreak is verified for {} on iOS {} ({}). No incompatible payload was installed.", instance.product_type, instance.ios_version, instance.build);
                         }
                     }
-                    if false {
-                        let booting = self.booting_instance.as_deref() == Some(instance.id.as_str());
-                        let enabled = !running && !booting && self.booting_instance.is_none();
-                        let label = if booting { "Preparing iOS…" } else { "▶  Boot iOS" };
-                        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                            self.start_instance_boot(instance.clone());
-                        }
-                        if booting {
-                            ui.spinner();
-                            ui.label(muted("The native D22 boot backend is not available yet."));
-                        }
-                        if running {
-                            status_pill(ui, "RUNNING", false);
-                            if ui.button("■  Stop QEMU").clicked() {
-                                match instance.stop_qemu() {
-                                    Ok(()) => {
-                                        self.status = format!("Stopped '{}'.", instance.name);
-                                        self.error = None;
-                                        if let Some(item) = self.instances.iter_mut().find(|item| item.id == instance.id) {
-                                            item.boot_status = "Stopped".into();
-                                            let _ = save_instance(item);
-                                        }
-                                    }
-                                    Err(error) => {
-                                        self.error = Some(format!("Could not stop QEMU: {error:#}"));
-                                    }
-                                }
-                            }
-                        } else {
-                            status_pill(ui, "STOPPED", true);
-                        }
-                    } else {
-                        ui.add_enabled(false, egui::Button::new("Boot unavailable"));
+                    if d22::supports(&instance) && ui.button("Open boot logs").clicked() {
+                        open_path(&instance.root_dir().join("Logs"));
                     }
                 });
-                if false {
-                    ui.label(muted("The D22 boot path is under development; this instance currently stores firmware only."));
-                    ui.separator();
-                    ui.label(egui::RichText::new("QEMU CONTROLS").size(9.0).strong().color(color(129, 134, 147)));
-                    ui.label("Hold and drag the mouse in the QEMU window to touch the screen. Press H for Home, L for Lock/Power, and Up/Down for volume.");
-                    ui.label(muted("Networking, audio and display integration will be added after genuine XNU boot."));
-                    ui.label(muted("The current D22 machine is not yet capable of starting iOS."));
+                if d22::supports(&instance) {
+                    ui.label(muted("Test XNU boot runs the kernel for five seconds with synthetic auxiliary images. It records CPU and serial logs. There is no iOS display or userspace yet."));
                 } else {
-                    ui.label(muted("This firmware is saved and inspected. The native D22 backend is not bootable yet; Apple signing status is not the reason."));
+                    ui.label(muted("This firmware is stored. The entry test requires iPhone10,3 on iOS 16.5 (20F66)."));
                 }
                 ui.label(muted("Files: Firmware/firmware.ipsw · System/ · Logs/ · Tools/Incoming/ · instance.json"));
                 ui.label(muted(&self.install_message));
@@ -854,7 +853,7 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Wr
                     ui.label(component);
                 });
             }
-            ui.label(muted("The D22 QEMU machine is still under development and is not bootable yet."));
+            ui.label(muted("D22 supports a headless XNU entry test. iOS userspace is unavailable."));
         });
 
         ui.add_space(12.0);

@@ -38,17 +38,9 @@ Downloading and inspecting an IPSW does not mean Asterion can boot it. Unsupport
 
 ## Current boot status
 
-Asterion is developing a native D22/T8015 QEMU machine for the iPhone X. The previous generic ARM64 guest path has been removed; it was not an iPhone emulator and is not part of the project.
+**Asterion reaches XNU entry on iPhone X (iPhone10,3), iOS 16.5 build 20F66.** The native Windows D22 machine produces serial output through the Darwin Image4 Validator. The kernel then panics because the boot nonce hash is missing. iOS userspace and SpringBoard remain unavailable.
 
-The current D22 work includes a reproducible QEMU build, a partial T8015 device model, Apple device-tree extraction and inspection, and a synthetic XNU Mach-O loader handoff test. These are development milestones only: **Asterion has not yet booted a genuine iOS kernel**.
-
-The direct-kernel loader requires suitable decrypted firmware inputs. An IPSW download or extracting an IM4P payload does not decrypt firmware. The next milestones are to pass the real-device-tree loader test, establish a valid kernel input, bring up XNU on the D22 machine, and implement the missing devices identified by actual kernel logs.
-
-## Experimental iPhone X hardware emulation
-Asterion also has an experimental, isolated D22 QEMU build path and a preliminary AIC v2 controller patch. The patch maps both AIC register windows from the iPhone X tree, but remains single-CPU and is not yet validated against XNU or physical hardware. It is an engineering milestone, not a working iPhone emulator or jailbreak implementation.
-
-
-A separate A11 hardware-emulation effort is planned for the iPhone X / iOS 16.5 target. It requires a dedicated QEMU machine and verified boot, platform-device and USB/DFU models; the current generic `virt` guest cannot run physical-device jailbreaks. See [the A11 hardware-emulation plan](docs/a11-hardware-emulation.md) for scope, milestones and acceptance criteria. This is research work, not a claim that checkm8 or palera1n already works in Asterion.
+Use **Instances > Test XNU boot** to run a five-second headless test with synthetic auxiliary images. This requires native D22 QEMU and Python with lzfse. See [build instructions, logs and limitations](docs/boot-integration.md).
 
 ## A11 device-tree inspection (developer tool)
 
