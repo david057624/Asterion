@@ -16,7 +16,9 @@ ASQ,ACQ,IOSQ,IOCQ,TX,RX=(RAM+i*4096 for i in range(6))
 SART=0x259c50000
 NVME=0x259cc0000
 MBOX=0x257008000
-AIC_HW_WORD_8=0x232100000+0x7200+4*(270//32)
+# TARGET_CPU[1024] then four 1024-bit bitmaps before HW_STATE.
+AIC_HW_STATE=0x3000+1024*4+4*(1024//8)
+AIC_HW_WORD_8=0x232100000+AIC_HW_STATE+4*(270//32)
 AIC_NVME=1<<(270%32)
 
 def fixture(d):
@@ -60,7 +62,7 @@ def sqe(op,cid,nsid=0,prp=0,c10=0,c11=0,c12=0):
     struct.pack_into("<III",c,40,c10,c11,c12)
     return c
 
-def test(q,d,negative):
+def test(q,d,negative,read_only=False):
     cap=q.rl(NVME)
     if negative:
         assert (cap&0xffff)!=15, "Unexpected storage model on negative baseline"
@@ -82,6 +84,25 @@ def test(q,d,negative):
     q.wr(ASQ+64,sqe(0x01,12,prp=IOSQ,c10=0x30001,c11=0x10001));q.wl(NVME+0x1000,0)
     assert struct.unpack_from("<HH",q.rd(ACQ+16,16),12)==(12,1);q.wl(NVME+0x1004,0)
     p=bytes((i*31+17)&255 for i in range(4096))
+    if read_only:
+        # The explicit read-only image contains known, distinct data. The
+        # write must fail with WRITE_PROTECT (status 0x20, phase bit 1),
+        # the read must still work, and no byte of the file may change.
+        original=(d/"disk.raw").read_bytes()
+        initial=bytes(v^0xff for v in p)
+        assert original[7*4096:8*4096]==initial
+        q.wr(TX,p);q.wr(IOSQ,sqe(1,31,nsid=1,prp=TX,c10=7))
+        q.wl(NVME+0x1008,1)
+        assert struct.unpack_from("<HH",q.rd(IOCQ,16),12)==(31,0x41)
+        q.wl(NVME+0x100c,1)
+        q.wr(IOSQ+128,sqe(2,32,nsid=1,prp=RX,c10=7))
+        q.wl(NVME+0x1008,2)
+        assert struct.unpack_from("<HH",q.rd(IOCQ+16,16),12)==(32,1)
+        q.wl(NVME+0x100c,2)
+        assert q.rd(RX,4096)==initial
+        assert (d/"disk.raw").read_bytes()==original
+        print("ASTERION_D22_STORAGE_QTEST_READONLY_POLICY")
+        return
     q.wr(TX,p);q.wr(IOSQ,sqe(1,21,nsid=1,prp=TX,c10=7,c12=1<<30));q.wl(NVME+0x1008,1)
     assert struct.unpack_from("<HH",q.rd(IOCQ,16),12)==(21,1)
     assert q.rl(AIC_HW_WORD_8)&AIC_NVME
@@ -96,7 +117,7 @@ def test(q,d,negative):
     assert (d/"disk.raw").read_bytes()[8*4096:9*4096]==bytes(4096)
     print("ASTERION_D22_STORAGE_QTEST_BLOCK_BACKEND_ROUNDTRIP")
 
-def command_for(a,d,dtb,accel="qtest",attach=True):
+def command_for(a,d,dtb,accel="qtest",attach=True,read_only=False):
     machine="d22-idevice,"+",".join([f"kernelcache={d/'kernel'}",
         f"devicetree={dtb}",f"ramdisk={d/'ramdisk'}",
         f"trustcache={d/'trustcache'}",f"nvram={d/'nvram'}",
@@ -106,16 +127,24 @@ def command_for(a,d,dtb,accel="qtest",attach=True):
              "-m","3G","-display","none","-serial","none","-monitor",
              "none","-S","-no-reboot"]
     if attach:
-        command += ["-drive",f"file={d/'disk.raw'},if=none,id=asterion-storage-fixture,format=raw"]
+        drive=f"file={d/'disk.raw'},if=none,id=asterion-storage-fixture,format=raw"
+        if read_only:
+            drive += ",readonly=on"
+        command += ["-drive",drive]
     return command
 
-def run_qtest(a,d,negative,attach):
+def run_qtest(a,d,negative,attach,read_only=False):
+    if read_only:
+        p=bytes(((i*31+17)&255)^0xff for i in range(4096))
+        raw=bytearray((d/"disk.raw").read_bytes())
+        raw[7*4096:8*4096]=p
+        (d/"disk.raw").write_bytes(raw)
     with (d/"stderr.log").open("wb") as log:
-        p=subprocess.Popen(command_for(a,d,a.dtb.resolve(),attach=attach),
+        p=subprocess.Popen(command_for(a,d,a.dtb.resolve(),attach=attach,read_only=read_only),
                            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log)
         try:
             if attach:
-                test(QTest(p),d,negative)
+                test(QTest(p),d,negative,read_only)
             else:
                 assert (QTest(p).rl(NVME)&0xffff)!=15, "storage exposed by default"
                 print("ASTERION_D22_STORAGE_QTEST_DEFAULT_DISABLED")
@@ -158,5 +187,8 @@ def main():
             reject(a,d,bad,"qtest","unexpected D22 T8015 storage probe device-tree layout")
             print("ASTERION_D22_STORAGE_QTEST_LAYOUT_REJECTED")
         run_qtest(a,d,a.negative,attach=True)
+        if not a.negative:
+            fixture(d)
+            run_qtest(a,d,negative=False,attach=True,read_only=True)
 
 if __name__=="__main__": main()

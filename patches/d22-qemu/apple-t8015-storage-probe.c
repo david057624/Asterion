@@ -357,7 +357,10 @@ bool apple_t8015_storage_qtest_create(Object *owner,
         error_setg(errp, "storage fixture must have positive 4096-byte-aligned length");
         return false;
     }
-    read_only = !blk_is_writable(blk);
+    /* An if=none backend has not yet granted this device write permission.
+     * Inspect media capability before requesting permission, not the
+     * permission mask (blk_is_writable) that we set immediately below. */
+    read_only = !blk_supports_write_perm(blk);
     if (blk_set_perm(blk, BLK_PERM_CONSISTENT_READ |
                     (read_only ? 0 : BLK_PERM_WRITE),
                     BLK_PERM_CONSISTENT_READ, errp) < 0) {
