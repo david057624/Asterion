@@ -1,12 +1,9 @@
 mod apple_hardware;
-mod boot;
 mod devices;
 mod firmware;
 mod instances;
 mod updater;
 
-use anyhow::Context;
-use boot::launch_ios16_5;
 use devices::PROFILES;
 use eframe::egui;
 use firmware::{inspect_ipsw, FirmwareInfo};
@@ -18,7 +15,7 @@ use std::{
     process::Command,
     sync::mpsc::{self, Receiver, Sender},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use updater::UpdateInfo;
 
@@ -43,7 +40,6 @@ enum WorkerMessage {
     Catalog(Result<Vec<FirmwareRelease>, String>),
     Downloaded(Result<(PathBuf, FirmwareInfo, FirmwareRelease), String>),
     InstanceCreated(Result<Instance, String>),
-    BootCompleted { instance_id: String, result: Result<(), String> },
     UpdateChecked(Result<Option<UpdateInfo>, String>),
     UpdateInstallFailed(String),
 }
@@ -246,45 +242,6 @@ impl AsterionApp {
         });
     }
 
-    fn start_instance_boot(&mut self, instance: Instance) {
-        if !instance.supports_hakios() || self.booting_instance.is_some() {
-            return;
-        }
-
-        let instance_id = instance.id.clone();
-        let ipsw_path = instance.ipsw_path();
-        let instance_root = instance.root_dir();
-        let monitor_instance = instance.clone();
-        let sender = self.sender.clone();
-
-        self.booting_instance = Some(instance_id.clone());
-        self.status = format!("Preparing '{}' in WSL 2 and waiting for QEMU…", instance.name);
-        self.error = None;
-
-        thread::spawn(move || {
-            let result = (|| -> anyhow::Result<()> {
-                launch_ios16_5(&ipsw_path, &instance_root, &instance_id)
-                    .context("Could not start the HakiOS launcher")?;
-
-                // Keep the UI in a preparing state until QEMU actually opens its monitor.
-                let deadline = Instant::now() + Duration::from_secs(900);
-                while Instant::now() < deadline {
-                    if monitor_instance.is_running() {
-                        return Ok(());
-                    }
-                    thread::sleep(Duration::from_secs(2));
-                }
-
-                anyhow::bail!(
-                    "The WSL launcher opened, but QEMU did not become reachable within 15 minutes. Check the WSL console and the instance Logs folder for setup errors, then retry."
-                )
-            })()
-            .map_err(|error| format!("{error:#}"));
-
-            let _ = sender.send(WorkerMessage::BootCompleted { instance_id, result });
-        });
-    }
-
     fn check_for_updates(&mut self) {
         self.update_checking = true;
         self.update_message = "Checking GitHub for a published release…".into();
@@ -352,29 +309,6 @@ impl AsterionApp {
                         }
                     }
                 }
-                WorkerMessage::BootCompleted { instance_id, result } => {
-                    if self.booting_instance.as_deref() == Some(instance_id.as_str()) {
-                        self.booting_instance = None;
-                    }
-                    match result {
-                        Ok(()) => {
-                            if let Some(item) = self.instances.iter_mut().find(|item| item.id == instance_id) {
-                                item.boot_status = "QEMU running".into();
-                                let _ = save_instance(item);
-                            }
-                            self.status = "iOS guest is running in QEMU".into();
-                            self.error = None;
-                        }
-                        Err(error) => {
-                            if let Some(item) = self.instances.iter_mut().find(|item| item.id == instance_id) {
-                                item.boot_status = "Boot failed".into();
-                                let _ = save_instance(item);
-                            }
-                            self.error = Some(format!("iOS boot failed: {error}"));
-                            self.status = "Boot did not reach QEMU".into();
-                        }
-                    }
-                }
                 WorkerMessage::UpdateChecked(result) => {
                     self.update_checking = false;
                     match result {
@@ -408,7 +342,7 @@ impl AsterionApp {
 
         ui.columns(3, |columns| {
             metric_card(&mut columns[0], "SAVED INSTANCES", &self.instances.len().to_string(), "Persistent device profiles");
-            metric_card(&mut columns[1], "BOOT TARGETS", "1", "HakiOS · iPhone X · iOS 16.5");
+            metric_card(&mut columns[1], "BOOT TARGETS", "1", "D22 · iPhone X · iOS 16.5");
             metric_card(&mut columns[2], "APP VERSION", env!("CARGO_PKG_VERSION"), "Windows x64 · experimental");
         });
 
@@ -456,7 +390,7 @@ impl AsterionApp {
         ui.add_space(14.0);
         card(ui, |ui| {
             ui.label(egui::RichText::new("Current emulation support").strong());
-            ui.label("The integrated boot path currently targets iPhone X (iPhone10,3), iOS 16.5 build 20F66 through HakiOS and QEMU. Other IPSWs can be downloaded and stored, but are not automatically bootable.");
+            ui.label("The integrated boot path currently targets iPhone X (iPhone10,3), iOS 16.5 build 20F66 through D22 and QEMU. Other IPSWs can be downloaded and stored, but are not automatically bootable.");
         });
     }
 
@@ -583,7 +517,7 @@ impl AsterionApp {
                             && release.version == "16.5"
                             && release.build == "20F66";
                         ui.label(if boot_supported {
-                            egui::RichText::new("Supported by the current HakiOS boot profile.")
+                            egui::RichText::new("Supported by the current D22 boot profile.")
                                 .color(egui::Color32::from_rgb(150, 195, 165))
                         } else {
                             egui::RichText::new("Not currently supported by Asterion's integrated boot profile.")
@@ -668,9 +602,9 @@ impl AsterionApp {
                         )));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let running = instance.supports_hakios() && instance.is_running();
+                        let running = false && instance.is_running();
                         let booting = self.booting_instance.as_deref() == Some(instance.id.as_str());
-                        if instance.supports_hakios() {
+                        if instance.supports_d22() {
                             let label = if booting { "Preparing…" } else if running { "Running" } else { "▶ Boot iOS" };
                             let enabled = !running && !booting && self.booting_instance.is_none();
                             if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
@@ -687,7 +621,7 @@ impl AsterionApp {
                 });
                 ui.horizontal_wrapped(|ui| {
                     status_pill(ui, if instance.signed { "SIGNED" } else { "UNSIGNED" }, !instance.signed);
-                    if instance.supports_hakios() {
+                    if instance.supports_d22() {
                         status_pill(ui, "BOOT PROFILE AVAILABLE", false);
                     } else {
                         status_pill(ui, "FIRMWARE NOT YET BOOTABLE", true);
@@ -709,7 +643,7 @@ impl AsterionApp {
                 ui.label(muted(format!("Device: {} · {}", instance.device_name, instance.soc)));
                 ui.label(muted(format!("Firmware: iOS {} · {}", instance.ios_version, instance.build)));
                 ui.label(muted(format!("Folder: {}", instance.root_dir().display())));
-                let running = instance.supports_hakios() && instance.is_running();
+                let running = instance.supports_d22() && instance.is_running();
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Open instance folder").clicked() {
                         open_path(&instance.root_dir());
@@ -725,7 +659,7 @@ impl AsterionApp {
                             self.install_message = format!("No jailbreak is verified for {} on iOS {} ({}). No incompatible payload was installed.", instance.product_type, instance.ios_version, instance.build);
                         }
                     }
-                    if instance.supports_hakios() {
+                    if instance.supports_d22() {
                         let booting = self.booting_instance.as_deref() == Some(instance.id.as_str());
                         let enabled = !running && !booting && self.booting_instance.is_none();
                         let label = if booting { "Preparing iOS…" } else { "▶  Boot iOS" };
@@ -760,8 +694,8 @@ impl AsterionApp {
                         ui.add_enabled(false, egui::Button::new("Boot unavailable"));
                     }
                 });
-                if instance.supports_hakios() {
-                    ui.label(muted("First boot prepares HakiOS system images and the per-instance loader. Later boots reuse those files."));
+                if instance.supports_d22() {
+                    ui.label(muted("First boot prepares D22 system images and the per-instance loader. Later boots reuse those files."));
                     ui.separator();
                     ui.label(egui::RichText::new("QEMU CONTROLS").size(9.0).strong().color(color(129, 134, 147)));
                     ui.label("Hold and drag the mouse in the QEMU window to touch the screen. Press H for Home, L for Lock/Power, and Up/Down for volume.");
@@ -850,9 +784,9 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Wr
 
         card(ui, |ui| {
             ui.heading("Virtual instance compatibility");
-            status_pill(ui, "NOT AVAILABLE FOR HAKIOS GUEST", true);
+            status_pill(ui, "NOT AVAILABLE FOR D22 GUEST", true);
             ui.add_space(5.0);
-            ui.label("The current HakiOS target is a modified Darwin/iOS 16.5 environment running on a generic ARM64 QEMU machine. It does not emulate an A-series iPhone SoC, Secure Enclave, full Apple boot chain or the physical USB/DFU environment.");
+            ui.label("The current D22 target is a modified Darwin/iOS 16.5 environment running on a generic ARM64 QEMU machine. It does not emulate an A-series iPhone SoC, Secure Enclave, full Apple boot chain or the physical USB/DFU environment.");
             ui.label("Because of that, physical-device jailbreaks such as palera1n or Dopamine cannot be installed into this virtual machine as though it were a real iPhone. TrollStore and Apple-ID signing workflows are not integrated into this guest either.");
             ui.add_space(8.0);
             ui.add_enabled(false, egui::Button::new("Install signing tool  ·  unavailable for this guest"));
@@ -911,13 +845,13 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Wr
                     ui.label(component);
                 });
             }
-            ui.label(muted("The existing HakiOS guest still uses generic QEMU virt. These entries are the requirements for the separate Apple T8015 machine; the iPhone X backend is not bootable yet."));
+            ui.label(muted("The existing D22 guest still uses generic QEMU virt. These entries are the requirements for the separate Apple T8015 machine; the iPhone X backend is not bootable yet."));
         });
 
         ui.add_space(12.0);
         card(ui, |ui| {
             ui.heading("Physical-device compatibility reference");
-            ui.label("For a real iPhone X on iOS 16.5, palera1n supports A11 devices on iOS 15 and later, and TrollStore's CoreTrust compatibility includes iOS 16.5. These are physical-device tools, not HakiOS guest installers.");
+            ui.label("For a real iPhone X on iOS 16.5, palera1n supports A11 devices on iOS 15 and later, and TrollStore's CoreTrust compatibility includes iOS 16.5. These are physical-device tools, not D22 guest installers.");
             ui.add_space(6.0);
             if ui.button("Open TrollStore project").clicked() {
                 open_url("https://github.com/opa334/TrollStore");
@@ -1155,7 +1089,7 @@ fn instance_summary(ui: &mut egui::Ui, instance: &Instance) {
                 ui.label(muted(format!("{} · iOS {} · {}", instance.product_type, instance.ios_version, instance.build)));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                status_pill(ui, if instance.supports_hakios() { "BOOT READY" } else { "STORED" }, !instance.supports_hakios());
+                status_pill(ui, if instance.supports_d22() { "BOOT READY" } else { "STORED" }, !instance.supports_d22());
             });
         });
     });
