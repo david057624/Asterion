@@ -77,7 +77,7 @@ machine_path.write_text(machine)
 PY
 echo "Installed and wired the Apple S5L UART model." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
-# Install the two T8015 PMGR windows and the power-domain register model.
+# Install the T8015 PMGR register model and map its optional secondary node.
 install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-pmgr.c" \
     "$SOURCE_DIR/hw/misc/apple-pmgr.c"
 install -D -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-pmgr.h" \
@@ -110,15 +110,20 @@ marker = "    xnu_init_memory(&s->bootinfo, s, devicetree, (const uint8_t *)nvra
 calls = marker + """
     apple_pmgr_create(s->soc_base_pa,
         arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io/pmgr"));
-    apple_pmgr_create(s->soc_base_pa,
-        arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io/pmgr_mini"));"""
+    XNUDTNode *pmgr_mini =
+        arm_get_xnu_devicetree_node_by_name(devicetree, "pmgr_mini");
+    if (pmgr_mini != NULL) {
+        apple_pmgr_create(s->soc_base_pa, pmgr_mini);
+    } else {
+        fprintf(stderr, "D22: optional pmgr_mini node not present\\n");
+    }"""
 if "apple_pmgr_create(s->soc_base_pa" not in machine:
     if marker not in machine:
         raise SystemExit("Could not locate D22 XNU memory initialization point")
     machine = machine.replace(marker, calls, 1)
 machine_path.write_text(machine)
 PY
-echo "Installed and wired both Apple T8015 PMGR windows." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+echo "Installed the Apple T8015 PMGR model; optional secondary node is guarded." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
 # Install the T8015 three-channel watchdog with its WD0 bark interrupt.
 install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-t8015-wdt.c" \
