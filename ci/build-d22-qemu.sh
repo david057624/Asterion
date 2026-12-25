@@ -158,10 +158,10 @@ call = """    apple_t8015_wdt_create(s->soc_base_pa,
         arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io/wdt"),
         qdev_get_gpio_in(DEVICE(s->peripherals.aic), 172));"""
 if "apple_t8015_wdt_create(" not in machine:
-    marker = """    apple_pmgr_create(s->soc_base_pa,
-        arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io/pmgr_mini"));"""
-    if marker not in machine:
-        raise SystemExit("Could not locate second T8015 PMGR mapping in D22 machine")
+    # WD0 routes its IRQ through the AIC, which must already exist.
+    marker = '    d22_create_aic(s, arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io/aic"));'
+    if machine.count(marker) != 1:
+        raise SystemExit("Could not uniquely locate D22 AIC initialization for watchdog mapping")
     machine = machine.replace(marker, marker + "\n" + call, 1)
 machine_path.write_text(machine)
 PY
