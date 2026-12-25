@@ -189,7 +189,7 @@ jobs:
       - name: Exercise the D22 XNU loader and firmware handoff
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfdt1
+          sudo apt-get install -y libfdt1 gdb
           chmod +x d22-artifact/bin/qemu-system-aarch64
           bash -n ci/d22-handoff-smoke.sh
           bash ci/d22-handoff-smoke.sh \
