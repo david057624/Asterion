@@ -535,19 +535,7 @@ if xnu.count(nvram_anchor) != 1:
 xnu = xnu.replace(nvram_anchor, nvram_block, 1)
 xnu_path.write_text(xnu)
 
-# Reject short/truncated proxy files before copying 8192 bytes in xnu.c.
-machine = machine_path.read_text()
-old_nvram = """    g_file_get_contents(s->nvram_fn, &nvram_proxy_data, &nvram_proxy_len, NULL);
-    assert(nvram_proxy_data != NULL);"""
-new_nvram = """    if (!g_file_get_contents(s->nvram_fn, &nvram_proxy_data, &nvram_proxy_len, NULL)
-        || nvram_proxy_len != 8192) {
-        fprintf(stderr, "D22: NVRAM proxy must be exactly 8192 bytes\\n");
-        g_free(nvram_proxy_data);
-        exit(EXIT_FAILURE);
-    }"""
-if machine.count(old_nvram) != 1:
-    raise SystemExit("Could not uniquely locate the D22 NVRAM input read")
-machine_path.write_text(machine.replace(old_nvram, new_nvram, 1))
+
 PY
 
 # Expand the T8015 AIC to all six CPU interfaces.
@@ -682,8 +670,8 @@ new_nvram = """    gchar *nvram_proxy_data = NULL;
     if (s->nvram_fn[0] == '\\0' ||
         !g_file_get_contents(s->nvram_fn, &nvram_proxy_data,
                              &nvram_proxy_len, NULL) ||
-        nvram_proxy_len < 8192) {
-        error_report("D22: NVRAM proxy must be readable and at least 8192 bytes");
+        nvram_proxy_len != 8192) {
+        error_report("D22: NVRAM proxy must be readable and exactly 8192 bytes");
         g_free(nvram_proxy_data);
         exit(1);
     }
