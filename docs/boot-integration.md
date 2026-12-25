@@ -1,40 +1,40 @@
-# Asterion boot integration
+# D22 boot integration
 
 ## Backend
 
-Asterion delegates the Darwin boot environment to [HakiOS](https://github.com/oosexgang/hakios-xnu-kernel), pinned to revision `63fc2b4633bac3af8e57dadab9f5a8d4cb940438`. The application does not reimplement XNU, the EFI loader or QEMU.
+Asterion's boot target is the iPhone X D22/D221 (Apple T8015/A11) QEMU machine. The former generic ARM64 guest integration has been removed and is not a supported or fallback boot path.
 
-The Windows app launches the Linux build in the default Ubuntu/Debian WSL 2 distribution. The HakiOS checkout lives at `$HOME/asterion-hakios` inside the WSL filesystem. Do not place it under `/mnt/c`: the IPSW unpacker creates filenames containing colons, which NTFS does not support.
+The current implementation is a development backend, not a working iPhone emulator. The D22 QEMU tree is built in CI from a pinned source revision, and the firmware tools extract the board-specific device tree from a user-supplied iOS IPSW.
 
-## Supported experimental target
+## Current verified capabilities
 
-- Device profile: iPhone X (`iPhone10,3`)
-- Firmware: iOS 16.5, build `20F66`
-- IPSW expected size: `6,165,698,198` bytes
-- Runtime: HakiOS Darwin port under QEMU AArch64 `virt`
+- Build the pinned D22 QEMU fork and register the `d22-idevice` machine.
+- Extract the iPhone X device tree from iOS 16.5 build 20F66.
+- Inspect Apple's serialized device-tree format and inventory the T8015 CPU and MMIO topology.
+- Exercise the direct XNU Mach-O loader with a synthetic ARM64 kernel image.
 
-The application rejects a file whose size does not match the IPSW expected by HakiOS before starting the build.
+These checks do not prove that a real iOS kernel boots. The synthetic image is not Apple's kernel and is used only to test loader mechanics.
 
-## Actual boot sequence
+## Required firmware inputs
 
-1. Install Linux build dependencies with apt (`7zip` 23+, clang, lld, QEMU AArch64, AArch64 UEFI firmware, `lz4`, Python, compiler and utilities).
-2. Clone or update the pinned HakiOS checkout.
-3. Run `make doctor` to check host prerequisites, memory, disk space, QEMU display and UEFI firmware.
-4. Run `sysimage/unpack.sh <IPSW>` to extract the iOS 16.5 system components and device tree.
-5. Run `PREBUILT=1 REST=1 userland/build.sh` to create `userland/root.apfs` and `userland/system.apfs` without requiring the full theos cross-toolchain.
-6. Run `make loader` to build `xnuloader/loader.efi` with the iPhone identity extracted from the user's IPSW.
-7. Run `qemu/run-darwin.sh 1200` with GTK via WSLg, or VNC on `127.0.0.1:5900` when no WSLg display is present.
+The D22 runner accepts:
+- A suitable decrypted ARM64 XNU kernelcache.
+- The decoded D22 Apple device tree.
+- A compatible ramdisk.
+- A trustcache.
+- An NVRAM proxy image.
 
-The terminal stays open and records the QEMU output in `logs/qemu.log`. The guest screen may remain black for several minutes while the kernel and launch services start. The QEMU display is currently a separate window; embedding the screen inside Asterion is a later milestone.
+Extracting an IM4P payload from an IPSW is not decryption or personalization. The standard IPSW may contain encrypted firmware, and the runner must reject inputs that are structurally unsuitable. Never commit Apple firmware, decryption keys, tickets, certificates or device-specific secrets.
 
-## Host requirements and limitations
+## Next boot milestones
 
-- Windows 10/11 with WSL 2 and Ubuntu or Debian as the default distribution.
-- Around 12 GB free in the WSL filesystem for extraction and images.
-- At least 7 GB available memory inside WSL for the guest.
-- Working internet connection for packages and the HakiOS checkout.
-- Matching iPhone X iOS 16.5 (20F66) IPSW downloaded through Asterion.
+1. Pass the synthetic loader handoff test against the real D22 device tree.
+2. Establish and verify a legitimate decrypted kernelcache input for D22.
+3. Attempt a genuine XNU kernel boot and capture serial output.
+4. Fix the first real kernel fault using the device-tree evidence and QEMU traces.
+5. Implement the T8015 CPU, AIC, PMGR, clocks/resets, storage, SEP-facing interfaces and other devices demanded by the boot logs.
+6. Progress from kernel entry to early userspace and then a stable SpringBoard session.
 
-This is an experimental ARM64 virtual machine, not an emulated Apple A-series SoC. It does not provide complete iPhone hardware, cellular, Bluetooth, activation, Apple ID or App Store support. No Apple firmware is included in Asterion or HakiOS; the user supplies the IPSW.
+## Limitations
 
-HakiOS source and licensing: consult its `THIRD_PARTY_LICENSES.md` and file headers. Asterion invokes the upstream project rather than copying its implementation into this repository.
+The current QEMU model is incomplete. It does not implement the complete A11 BootROM/iBoot chain, SEP, USB device mode/DFU, NVMe/ANS, display pipeline or all platform peripherals. It is not a checkm8/palera1n-compatible iPhone emulator. Asterion must not advertise iOS boot support until a genuine kernel and userspace boot are demonstrated on D22.
