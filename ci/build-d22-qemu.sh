@@ -642,7 +642,7 @@ cd "$BUILD_DIR"
 # integration libraries to make this a deterministic headless build check.
 "$SOURCE_DIR/configure" \
     --target-list=aarch64-softmmu \
-    --extra-cflags="-g -O0" \
+    --extra-cflags="-g -O0 -Werror=implicit-function-declaration" \
     --disable-werror \
     --disable-gtk \
     --disable-sdl \
