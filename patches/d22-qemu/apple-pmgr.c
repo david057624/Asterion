@@ -3,7 +3,8 @@
  * Apple T8015 PMGR register model for the D22 iPhone X QEMU machine.
  *
  * The register fields and power-state protocol follow the upstream Linux
- * apple,pmgr-pwrstate binding/driver. This model implements the MMIO
+ * apple,pmgr-pwrstate binding/driver. Packed D22 ps-regs/devices address
+ * layout is also documented by Asahi Linux m1n1 src/pmgr.c. This model implements the MMIO
  * register interface and immediate target-to-actual state transitions.
  * It does not physically gate clocks, reset lines, or power rails.
  */
@@ -198,39 +199,138 @@ static void apple_pmgr_mark_power_domains(ApplePMGRState *s, XNUDTNode *node)
     }
 }
 
-DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node)
+/*
+ * The Apple (not Linux) flattened device tree describes actual T8015 power
+ * state registers with a table of 12-byte groups (window index, base
+ * offset, group attributes) and 48-byte device descriptors. In each
+ * descriptor byte 10 is the 8-byte register index, byte 11 selects the
+ * group, and bit 4 indicates a virtual device without an MMIO register.
+ *
+ * Reference: AsahiLinux/m1n1 src/pmgr.c pmgr_get_psreg/device_get_addr.
+ * Keep the two data formats separate: labelled Linux child domains and
+ * Apple's packed tables. Do not assume any unclassified register is a PS.
+ */
+#define PMGR_GROUP_LEN 12
+#define PMGR_DEVICE_LEN 48
+#define PMGR_FLAG_VIRTUAL 0x10
+#define PMGR_REG_TUPLE_LEN 16
+#define PMGR_MAX_WINDOWS 64
+
+static unsigned apple_pmgr_mark_packed_domains(ApplePMGRState *s,
+    XNUDTProp *groups, XNUDTProp *devices, unsigned window)
+{
+    unsigned count = 0;
+    if (groups == NULL || devices == NULL ||
+        groups->length % PMGR_GROUP_LEN || devices->length % PMGR_DEVICE_LEN) {
+        return 0;
+    }
+
+    for (unsigned pos = 0; pos < devices->length; pos += PMGR_DEVICE_LEN) {
+        const uint8_t *device = devices->value + pos;
+        unsigned group = device[11];
+        uint64_t offset;
+        unsigned index;
+
+        if ((device[0] & PMGR_FLAG_VIRTUAL) ||
+            group >= groups->length / PMGR_GROUP_LEN) {
+            continue;
+        }
+        const uint8_t *entry = groups->value + group * PMGR_GROUP_LEN;
+        if (ldl_le_p(entry) != window) {
+            continue;
+        }
+        offset = (uint64_t)ldl_le_p(entry + 4) + (uint64_t)device[10] * 8;
+        if ((offset & 3) || offset + 4 > s->size) {
+            continue;
+        }
+        index = offset >> 2;
+        if (!s->power_state_register[index]) {
+            count++;
+        }
+        s->power_state_register[index] = true;
+        s->registers[index] = (PMGR_PS_ACTIVE << 4) | PMGR_PS_ACTIVE;
+    }
+    return count;
+}
+
+static DeviceState *apple_pmgr_create_window(hwaddr soc_base, XNUDTNode *node,
+    XNUDTProp *reg, XNUDTProp *groups, XNUDTProp *devices, unsigned window)
 {
     DeviceState *dev;
     SysBusDevice *bus;
     ApplePMGRState *s;
-    XNUDTProp *reg;
-    uint64_t offset;
+    uint64_t offset = ldq_le_p(reg->value + window * PMGR_REG_TUPLE_LEN);
+    uint64_t size = ldq_le_p(reg->value + window * PMGR_REG_TUPLE_LEN + 8);
+    unsigned domains;
 
-    g_return_val_if_fail(node != NULL, NULL);
-
-    reg = arm_get_xnu_devicetree_prop(node, "reg");
-    g_return_val_if_fail(reg != NULL && reg->length >= 16, NULL);
-
-    offset = ldq_le_p(reg->value);
-    dev = qdev_new(TYPE_APPLE_T8015_PMGR);
-    s = APPLE_T8015_PMGR(dev);
-    s->size = ldq_le_p(reg->value + 8);
-    if (s->size < 4 || (s->size & 3) != 0 || s->size > 0x100000) {
-        error_report("Invalid T8015 PMGR MMIO window size: 0x%" PRIx64,
-                     s->size);
-        object_unref(OBJECT(dev));
+    if (size < 4 || (size & 3) || size > 0x100000 ||
+        offset > UINT64_MAX - soc_base || size > UINT64_MAX - soc_base - offset) {
+        error_report("Invalid T8015 PMGR window %u: offset=0x%" PRIx64
+                     " size=0x%" PRIx64, window, offset, size);
         return NULL;
     }
-
-    s->register_count = s->size / sizeof(uint32_t);
+    dev = qdev_new(TYPE_APPLE_T8015_PMGR);
+    s = APPLE_T8015_PMGR(dev);
+    s->size = size;
+    s->register_count = size / sizeof(uint32_t);
     s->registers = g_new0(uint32_t, s->register_count);
     s->power_state_register = g_new0(bool, s->register_count);
-    memory_region_set_size(&s->iomem, s->size);
-    apple_pmgr_mark_power_domains(s, node);
+    memory_region_set_size(&s->iomem, size);
+    if (window == 0) {
+        apple_pmgr_mark_power_domains(s, node);
+    }
+    domains = apple_pmgr_mark_packed_domains(s, groups, devices, window);
 
     bus = SYS_BUS_DEVICE(dev);
     sysbus_realize_and_unref(bus, &error_fatal);
-    sysbus_mmio_map(bus, 0, soc_base + offset);
-
+    /* The wide DT windows contain more specific peripherals (e.g. WDT).
+     * Map as the lower-priority PMGR backing region so a concrete mapped
+     * device always keeps its own register semantics. */
+    sysbus_mmio_map_overlap(bus, 0, soc_base + offset, -10);
+    fprintf(stderr, "D22 PMGR window %u: base=0x%" PRIx64
+            ", %u packed power-state registers\n", window,
+            (uint64_t)(soc_base + offset), domains);
     return dev;
+}
+
+DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node)
+{
+    DeviceState *first = NULL;
+    XNUDTProp *reg, *groups, *devices;
+    bool used[PMGR_MAX_WINDOWS] = { true };
+    unsigned windows;
+
+    g_return_val_if_fail(node != NULL, NULL);
+    reg = arm_get_xnu_devicetree_prop(node, "reg");
+    g_return_val_if_fail(reg != NULL && reg->length >= PMGR_REG_TUPLE_LEN &&
+                         !(reg->length % PMGR_REG_TUPLE_LEN), NULL);
+    windows = reg->length / PMGR_REG_TUPLE_LEN;
+    g_return_val_if_fail(windows <= PMGR_MAX_WINDOWS, NULL);
+
+    groups = arm_get_xnu_devicetree_prop(node, "ps-regs");
+    devices = arm_get_xnu_devicetree_prop(node, "devices");
+    if (groups && devices &&
+        !(groups->length % PMGR_GROUP_LEN) &&
+        !(devices->length % PMGR_DEVICE_LEN)) {
+        for (unsigned pos = 0; pos < groups->length; pos += PMGR_GROUP_LEN) {
+            unsigned window = ldl_le_p(groups->value + pos);
+            if (window < windows) {
+                used[window] = true;
+            }
+        }
+    }
+
+    /* Do not map every one of the 32 Apple reg entries as generic PMGR:
+     * many are overlapping/unrelated performance and peripheral apertures.
+     * Map only the main window and windows named by power-state groups. */
+    for (unsigned window = 0; window < windows; window++) {
+        if (used[window]) {
+            DeviceState *dev = apple_pmgr_create_window(soc_base, node, reg,
+                                                       groups, devices, window);
+            if (window == 0) {
+                first = dev;
+            }
+        }
+    }
+    return first;
 }

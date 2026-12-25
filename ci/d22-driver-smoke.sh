@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+QEMU="${1:?usage: d22-driver-smoke.sh QEMU DEVICE_TREE WORK_DIR REAL_KERNELCACHE}"
+DTB="${2:?missing decoded D22 device tree}"
+WORK="${3:?missing work directory from d22-handoff-smoke.sh}"
+KERNEL="${4:?missing real kernelcache}"
+[[ -x "$QEMU" && -s "$DTB" && -s "$KERNEL" ]] || exit 2
+for input in empty-ramdisk synthetic-trustcache nvram-proxy; do
+    [[ -s "$WORK/$input" ]] || { echo "Missing handoff fixture: $input" >&2; exit 2; }
+done
+REPO="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Boot a tiny synthetic guest that checks real PMGR state transitions on
+# the UART0 and SPMI registers from the pinned D22's ps-regs/devices tables.
+# The success WFI is a separate basic block reached only after both tests.
+python3 - "$WORK/d22-pmgr-mmio-kernel" "$WORK/d22-pmgr-pass-offset" <<'PY'
+import struct
+import sys
+from pathlib import Path
+
+code = []
+branches = []
+
+def emit(*instructions):
+    code.extend(instructions)
+
+def assert_equal(expected):
+    emit(0x7100005f | (expected << 10))  # cmp w2, #expected
+    branches.append(len(code))
+    emit(0x54000001)  # b.ne fail; immediate is fixed below
+
+def test_window(address):
+    # movz/movk x1, address; ldr w2, [x1]; ubfx w2,w2,#0,#8
+    emit(0xd2800001 | ((address & 0xffff) << 5),
+         0xf2a00001 | (((address >> 16) & 0xffff) << 5),
+         0xf2c00001 | (((address >> 32) & 0xffff) << 5),
+         0xb9400022, 0x53001c42)
+    assert_equal(0xff)  # reset target/actual both active
+    emit(0x52800083, 0xb9000023, 0xb9400022, 0x53001c42)
+    assert_equal(0x44)  # clock-gate request: actual follows target
+    emit(0x528001e3, 0xb9000023, 0xb9400022, 0x53001c42)
+    assert_equal(0xff)  # restore active state
+
+test_window(0x2320801e8)  # UART0, window 0
+test_window(0x235280058)  # SPMI, window 1
+emit(0x14000001)        # branch to a distinct success block
+passed = len(code)
+emit(0xd503207f)        # success: WFI
+failed = len(code)
+emit(0x14000000)        # failure: loop
+for index in branches:
+    code[index] |= (failed - index) << 5
+payload = struct.pack(f"<{len(code)}I", *code)
+entry = 0xfffffff007004000
+segment = struct.pack("<II16sQQQQiiII", 0x19, 72, b"__TEXT",
+                      entry, 0x1000, 0x1000, len(payload), 7, 5, 0, 0)
+registers = [0] * 34
+registers[32] = entry
+thread = struct.pack("<IIII", 5, 288, 6, 68) + struct.pack("<34Q", *registers)
+header = struct.pack("<IiiIIIII", 0xfeedfacf, 0x0100000c, 0, 2, 2,
+                     len(segment) + len(thread), 0, 0)
+image = header + segment + thread
+image += bytes(0x1000 - len(image)) + payload
+Path(sys.argv[1]).write_bytes(image)
+Path(sys.argv[2]).write_text(str(passed * 4))
+PY
+set +e
+timeout --signal=TERM --kill-after=3s 8s "$QEMU" \
+    -M "d22-idevice,kernelcache=$WORK/d22-pmgr-mmio-kernel,devicetree=$DTB,ramdisk=$WORK/empty-ramdisk,trustcache=$WORK/synthetic-trustcache,nvram=$WORK/nvram-proxy,bootargs=serial=3,ram-size=3221225472" \
+    -accel tcg,thread=multi,tb-size=256 -cpu apple-mistral -smp 6 -m 3G \
+    -display none -serial none -monitor none -no-reboot \
+    -d in_asm -dfilter 0x47004000+0x1000 -D "$WORK/d22-pmgr-mmio.trace" \
+    >"$WORK/d22-pmgr-mmio.stdout" 2>&1
+pmgr_status=$?
+set -e
+cat "$WORK/d22-pmgr-mmio.stdout"
+base="$(sed -n 's/^\[\*\] kernel phy base: \(0x[[:xdigit:]]*\)$/\1/p' "$WORK/d22-pmgr-mmio.stdout")"
+[[ "$base" == 0x47004000 ]] || { echo "Unexpected PMGR test entry: $base" >&2; exit 1; }
+printf -v pass_pc '0x%016x' "$((base + $(cat "$WORK/d22-pmgr-pass-offset")))"
+if [[ "$pmgr_status" -ne 124 && "$pmgr_status" -ne 137 ]] ||
+   ! grep -Fqi "${pass_pc}:" "$WORK/d22-pmgr-mmio.trace"; then
+    echo "D22 PMGR two-window read/write regression failed" >&2
+    cat "$WORK/d22-pmgr-mmio.trace" || true
+    exit 1
+fi
+echo "ASTERION_D22_PMGR_TWO_WINDOWS_TESTED"
+
+DEV_DTB="$WORK/d22-virtual-nonce.dtb"
+python3 "$REPO/tools/d22-virtual-boot-context.py" "$DTB" --output "$DEV_DTB"
+cp "$WORK/nvram-proxy" "$WORK/d22-virtual-nonce.nvram"
+
+# An explicit DEVELOPMENT direct-kernel run: no signed boot context, no
+# real ramdisk/trustcache, no claim of successful iOS or userspace boot.
+# The normal static-DT test remains separate and unmodified.
+set +e
+(
+    ulimit -f 65536
+    timeout --signal=TERM --kill-after=3s 90s "$QEMU" \
+        -M "d22-idevice,kernelcache=$KERNEL,devicetree=$DEV_DTB,ramdisk=$WORK/empty-ramdisk,trustcache=$WORK/synthetic-trustcache,nvram=$WORK/d22-virtual-nonce.nvram,bootargs=serial=3,ram-size=3221225472" \
+        -accel tcg,thread=multi,tb-size=256 -cpu apple-mistral -smp 6 -m 3G \
+        -display none -serial "file:$WORK/d22-driver-execution.serial" -monitor none -no-reboot \
+        -d guest_errors,unimp -D "$WORK/d22-driver-execution.trace" \
+        >"$WORK/d22-driver-execution.stdout" 2>&1
+)
+status=$?
+set -e
+cat "$WORK/d22-driver-execution.stdout"
+serial="$WORK/d22-driver-execution.serial"
+if [[ -s "$serial" ]]; then
+    echo "D22 development driver serial output (last 120 lines):"
+    tail -n 120 "$serial"
+fi
+if [[ "$status" -ne 124 && "$status" -ne 137 ]]; then
+    echo "D22 development guest exited unexpectedly: $status" >&2
+    exit 1
+fi
+# These are observed start messages from real Apple drivers, not synthetic
+# test markers injected into XNU and not proof of full device functionality.
+grep -Fq 'AppleInterruptController::start' "$serial" ||
+    { echo "D22 AIC driver start not observed" >&2; exit 1; }
+grep -Fq 'ApplePMGR: Starting AppleT8015PMGR' "$serial" ||
+    { echo "D22 PMGR driver start not observed" >&2; exit 1; }
+if grep -Fq 'AMFI: No PMGR?' "$serial"; then
+    echo "D22 PMGR started, but AMFI still could not find the service; registration is not verified." >&2
+fi
+echo "ASTERION_D22_AIC_PMGR_DRIVER_START_OBSERVED"
+echo "Development guest probe completed; iOS userspace NOT verified."

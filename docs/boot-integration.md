@@ -12,8 +12,11 @@ The current implementation is a development backend, not a working iPhone emulat
 - Extract the iPhone X device tree from iOS 16.5 build 20F66.
 - Inspect Apple's serialized device-tree format and inventory the T8015 CPU and MMIO topology.
 - Exercise the direct XNU Mach-O loader with a synthetic ARM64 kernel image.
+- CI #334 verified actual iOS 16.5 XNU entry and ARMv8.1 LSE atomics.
+- CI #335 verified PAN execution and genuine XNU serial output.
+- CI #337 verified NVRAM bring-up and genuine Image4 validator initialization.
 
-These checks do not prove that a real iOS kernel boots. The synthetic image is not Apple's kernel and is used only to test loader mechanics.
+These checks are not iOS userspace boot. The synthetic code is only a regression fixture. In a separate local development experiment, a consistent virtual boot nonce advanced the real kernel through Image4 and into Apple driver initialization. The next confirmed panic was `AMFI: No PMGR?`; the older loader actively hid the modeled PMGR from IOKit. Exposing the driver and implementing both Apple power-state register banks are the next tested changes. Driver start alone does not prove successful driver registration.
 
 ## Required firmware inputs
 
@@ -25,6 +28,28 @@ The D22 runner accepts:
 - An NVRAM proxy image.
 
 Extracting an IM4P payload from an IPSW is not decryption or personalization. The standard IPSW may contain encrypted firmware, and the runner must reject inputs that are structurally unsuitable. Never commit Apple firmware, decryption keys, tickets, certificates or device-specific secrets.
+
+### Explicit virtual direct-kernel development context
+
+The static device tree in the 16.5 IPSW has an empty boot nonce and no
+`BNCH` manifest property. The real normal kernel panics when Image4
+attempts to read the missing value. For **virtual hardware bring-up only**,
+create a temporary copy with a fresh virtual nonce and its SHA-384 digest:
+
+```bash
+python3 tools/d22-virtual-boot-context.py device-tree.d22ap.bin \
+    --output device-tree.development.bin
+```
+
+Supply that file as `D22_DEVICETREE` to the direct-kernel runner for this
+experiment. The helper refuses secure or personalized inputs, preserves
+the original file and does not modify the security flags, manifest
+authentication or any existing boot manifest. This is not an Apple-signed
+ticket, secure-boot validation, device personalization or firmware
+authorization. The ordinary static-DT CI test remains separate; the longer
+development-only driver probe uses only temporary synthetic ancillary
+images. Use authentic matching boot context for an actual signed chain.
+
 
 ## Next boot milestones
 

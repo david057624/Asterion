@@ -533,6 +533,26 @@ nvram_block = """    prop = arm_get_xnu_devicetree_prop(node, "nvram-proxy-data"
 if xnu.count(nvram_anchor) != 1:
     raise SystemExit("Could not uniquely locate the D22 NVRAM proxy setup")
 xnu = xnu.replace(nvram_anchor, nvram_block, 1)
+
+# The upstream loader predates our PMGR model and deliberately hides the
+# pmgr compatible property twice. The real kernel then panics "AMFI: No
+# PMGR?" despite the mapped hardware. Expose only the modeled PMGR nodes.
+old_pmgr = """    node = arm_get_xnu_devicetree_node_by_path(root, "/device-tree/arm-io/pmgr");
+    prop = arm_get_xnu_devicetree_prop(node, "compatible");
+    memset(prop->value, 0, prop->length);
+
+"""
+if xnu.count(old_pmgr) != 1:
+    raise SystemExit("Could not uniquely locate the upstream PMGR hiding block")
+xnu = xnu.replace(old_pmgr, "", 1)
+old_keep = 'static bool keep_compatible(const char *name) {'
+new_keep = old_keep + """
+    if (strcmp(name, "pmgr") == 0 || strcmp(name, "pmgr_mini") == 0) {
+        return true;
+    }"""
+if xnu.count(old_keep) != 1:
+    raise SystemExit("Could not uniquely locate the upstream device filter")
+xnu = xnu.replace(old_keep, new_keep, 1)
 xnu_path.write_text(xnu)
 
 

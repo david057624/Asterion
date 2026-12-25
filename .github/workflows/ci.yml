@@ -27,6 +27,10 @@ jobs:
               - 'tools/a11-dtb-inspect/**'
               - 'ci/build-d22-qemu.sh'
               - 'ci/d22-handoff-smoke.sh'
+              - 'ci/d22-driver-smoke.sh'
+              - 'tools/d22-virtual-boot-context.py'
+              - 'tests/test_d22_virtual_boot_context.py'
+              - 'docs/boot-integration.md'
               - 'qemu/run-d22.sh'
               - 'tools/d22-ipsw-extract.py'
               - 'tools/d22-img4-extract.py'
@@ -97,6 +101,7 @@ jobs:
           python3 tools/d22-img4-extract.py --help
           python3 -m unittest discover -s tests -p 'test_d22_img4_extract.py' -v
           python3 -m unittest discover -s tests -p 'test_d22_macho_inspect.py' -v
+          python3 -m unittest discover -s tests -p 'test_d22_virtual_boot_context.py' -v
 
       - name: Build pinned D22 QEMU and verify machine registration
         run: bash ci/build-d22-qemu.sh
@@ -193,6 +198,15 @@ jobs:
           chmod +x d22-artifact/bin/qemu-system-aarch64
           bash -n ci/d22-handoff-smoke.sh
           bash ci/d22-handoff-smoke.sh \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
+            "$RUNNER_TEMP/d22-handoff" \
+            "$GITHUB_WORKSPACE/firmware-artifact/kernelcache.arm64"
+
+      - name: Exercise genuine XNU in development-only virtual boot context
+        run: |
+          bash -n ci/d22-driver-smoke.sh
+          bash ci/d22-driver-smoke.sh \
             "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
             "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
             "$RUNNER_TEMP/d22-handoff" \
