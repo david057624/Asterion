@@ -133,7 +133,7 @@ The emulator belongs in a separate QEMU backend, not in Rust UI toggles.
 8. **USB and DFU** — model D22 USB device mode and its control-transfer/state behaviour, then integrate a host-side USB view and recovery workflow.
 9. **SEP and security** — research A11 SEP/ROM/firmware interfaces. Any placeholder must be named a stub, have a defined scope, and never claim to be a genuine Secure Enclave.
 10. **Other hardware** — display/DCP, touch, sensors, audio, power, battery and radios can be added in layers after the core boot path.
-11. **Asterion integration** — select the backend per instance, capture logs, preserve snapshots and keep the current generic QEMU backend as a fallback.
+11. **Asterion integration** — select the backend per instance, capture logs, preserve snapshots and keep the D22/T8015 backend as the sole iPhone X target.
 
 ## Current D22 boot path: direct kernel hand-off, not BootROM
 
