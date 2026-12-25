@@ -48,10 +48,13 @@ def smoke(qemu: Path, dtb: Path, work: Path) -> dict:
         assert private.stat().st_mode & 0o777 == 0o700
         observer = preview.FramePreview(endpoint, logs, prefix, interval=.25)
         observer.start()
+        # Synthetic guest only: the pinned loader and exact pixel fixture
+        # verified at 1 GiB; avoid host allocation pressure after other CI tests.
+        # Real iPhone X diagnostic defaults remain 3 GiB.
         env = os.environ.copy()
         env.update(D22_QEMU=str(qemu.resolve()), D22_KERNELCACHE=str(work / "synthetic.macho"), D22_DEVICETREE=str(dtb.resolve()),
                    D22_RAMDISK=str(work / "empty-ramdisk"), D22_TRUSTCACHE=str(work / "empty-trustcache"),
-                   D22_NVRAM=str(work / "nvram"), D22_RAM_SIZE="3G", D22_TB_SIZE="256", D22_BOOTARGS="serial=3",
+                   D22_NVRAM=str(work / "nvram"), D22_RAM_SIZE="1G", D22_TB_SIZE="256", D22_BOOTARGS="serial=3",
                    D22_BOOTFB_PREVIEW="1", D22_QMP_SOCKET=str(endpoint))
         try:
             with (work / "qemu.stdout").open("wb") as out:
@@ -87,8 +90,12 @@ def smoke(qemu: Path, dtb: Path, work: Path) -> dict:
                     proc.wait()
             observer.close()
     assert not private.exists()
+    assert proc is not None and proc.poll() is not None, "Synthetic QEMU process did not exit"
+    assert observer.thread is not None and not observer.thread.is_alive(), "Capture worker did not stop"
     final = json.loads(meta.read_text()); assert final["status"] == "ended"
     return {"synthetic_guest_scanout_verified": True, "private_unix_qmp": True, "socket_directory_cleaned": True,
+            "qemu_process_exited": True, "capture_worker_stopped": True, "session_status": "ended",
+            "synthetic_ram_bytes": 1073741824,
             "width": preview.WIDTH, "height": preview.HEIGHT, "pixel_sha256": expected_hash,
             "matches_every_rgb_byte": True, "normal_ios_or_springboard_verified": False,
             "native_display_verified": False, "pass_pc": hex(pc)}

@@ -321,6 +321,7 @@ jobs:
 
       - name: Verify opt-in D22 guest-RAM scanout and disabled defaults (synthetic)
         run: |
+          set -euo pipefail
           logs="$RUNNER_TEMP/d22-handoff/bootfb"
           work="$RUNNER_TEMP/d22-bootfb-work"
           mkdir -p "$logs" "$work"
@@ -339,7 +340,25 @@ jobs:
               "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
               "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
               "$work/$mode" --mode "$mode" | tee "$logs/$mode-result.json"
+            test -s "$logs/$mode-result.json"
           done
+          python3 - "$logs" "$work" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          logs, work = map(Path, sys.argv[1:])
+          for mode in ("default", "off"):
+              result = json.loads((logs / f"{mode}-result.json").read_text())
+              assert result["mode"] == mode and result["synthetic_bootfb_disabled_verified"] is True
+              assert result["video_bootargs_zero"] is True and result["normal_ios_or_springboard_verified"] is False
+          result = json.loads((logs / "on-result.json").read_text())
+          data = (work / "on" / "guest-packed.ppm").read_bytes()
+          header = b"P6\n1125 2436\n255\n"
+          expected = "fae38d9317ed8a7670b01f5a6f6b6535d8f56ca6fb2caac5f67eecc603ef7d94"
+          assert result["synthetic_guest_scanout_verified"] is True and result["normal_ios_or_springboard_verified"] is False
+          assert result["native_clcd_verified"] is False and result["width"] == 1125 and result["height"] == 2436
+          assert data.startswith(header) and len(data) == len(header) + 1125 * 2436 * 3
+          assert hashlib.sha256(data[len(header):]).hexdigest() == expected == result["expected_pixels_sha256"]
+          PY
 
       - name: Verify opt-in synthetic T8015 storage core and QTest disk transfer
         run: |
@@ -359,7 +378,8 @@ jobs:
 
       - name: Verify private Unix-QMP boot framebuffer preview (synthetic guest only)
         run: |
-          work="$RUNNER_TEMP/d22-bootfb-preview-work"
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/d22-bootfb-preview-work.XXXXXX")"
           logs="$RUNNER_TEMP/d22-handoff/bootfb-preview"
           mkdir -p "$work" "$logs"
           retain_preview_logs() {
@@ -372,6 +392,23 @@ jobs:
             "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
             "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
             "$work" | tee "$logs/result.json"
+          test -s "$logs/result.json"
+          test -s "$work/synthetic-guest-packed.ppm"
+          python3 - "$logs/result.json" "$work/synthetic-guest-packed.ppm" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          result = json.loads(Path(sys.argv[1]).read_text())
+          data = Path(sys.argv[2]).read_bytes()
+          header = b"P6\n1125 2436\n255\n"
+          expected = "fae38d9317ed8a7670b01f5a6f6b6535d8f56ca6fb2caac5f67eecc603ef7d94"
+          assert data.startswith(header) and len(data) == len(header) + 1125 * 2436 * 3
+          assert hashlib.sha256(data[len(header):]).hexdigest() == expected == result["pixel_sha256"]
+          for key in ("synthetic_guest_scanout_verified", "private_unix_qmp", "socket_directory_cleaned", "qemu_process_exited", "capture_worker_stopped", "matches_every_rgb_byte"):
+              assert result[key] is True, key
+          assert result["session_status"] == "ended" and result["synthetic_ram_bytes"] == 1073741824
+          assert result["width"] == 1125 and result["height"] == 2436
+          assert result["normal_ios_or_springboard_verified"] is False and result["native_display_verified"] is False
+          PY
 
       - name: Exercise genuine XNU in development-only virtual boot context
         run: |
