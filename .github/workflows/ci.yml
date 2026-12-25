@@ -141,7 +141,11 @@ jobs:
         run: |
           python3 tools/d22-ipsw-extract.py "$RUNNER_TEMP/d22-16.5.ipsw" --output "$RUNNER_TEMP/d22-firmware"
           .venv/bin/python tools/d22-img4-extract.py "$RUNNER_TEMP/d22-firmware/devicetree.im4p" --lzfse --output "$RUNNER_TEMP/d22-firmware/device-tree.d22ap.bin"
+          .venv/bin/python tools/d22-img4-extract.py "$RUNNER_TEMP/d22-firmware/kernelcache.im4p" --lzfse --output "$RUNNER_TEMP/d22-firmware/kernelcache.fat"
+          python3 tools/d22-macho-inspect.py "$RUNNER_TEMP/d22-firmware/kernelcache.fat" --extract-arm64 "$RUNNER_TEMP/d22-firmware/kernelcache.arm64" --json "$RUNNER_TEMP/d22-firmware/kernelcache-inspection.json"
+          python3 tools/d22-macho-inspect.py "$RUNNER_TEMP/d22-firmware/kernelcache.arm64" --check-d22-loader --json "$RUNNER_TEMP/d22-firmware/kernelcache-arm64-inspection.json"
           test -s "$RUNNER_TEMP/d22-firmware/device-tree.d22ap.bin"
+          test -s "$RUNNER_TEMP/d22-firmware/kernelcache.arm64"
 
       - name: Upload decoded D22 firmware assets
         uses: actions/upload-artifact@v4
@@ -149,6 +153,9 @@ jobs:
           name: asterion-d22-firmware-assets
           path: |
             ${{ runner.temp }}/d22-firmware/device-tree.d22ap.bin
+            ${{ runner.temp }}/d22-firmware/kernelcache.arm64
+            ${{ runner.temp }}/d22-firmware/kernelcache-inspection.json
+            ${{ runner.temp }}/d22-firmware/kernelcache-arm64-inspection.json
             ${{ runner.temp }}/d22-firmware/buildmanifest-metadata.json
           if-no-files-found: error
           retention-days: 14
@@ -188,7 +195,8 @@ jobs:
           bash ci/d22-handoff-smoke.sh \
             "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
             "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
-            "$RUNNER_TEMP/d22-handoff"
+            "$RUNNER_TEMP/d22-handoff" \
+            "$GITHUB_WORKSPACE/firmware-artifact/kernelcache.arm64"
 
       - name: Upload D22 handoff diagnostics
         if: always()
