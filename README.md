@@ -74,7 +74,7 @@ The inspector understands Apple's serialized device-tree format and standard FDT
 
 ## Signing and jailbreak tools
 
-The Tools page distinguishes physical-device utilities from features implemented by Asterion. Existing jailbreaks and signing workflows depend on real Apple hardware, the genuine iOS boot/security environment and, in some cases, Secure Enclave or USB/DFU interactions. They cannot simply be installed into the current generic QEMU guest. Asterion therefore links to official project documentation but does not pretend to install an incompatible tool into a virtual instance.
+The Tools page distinguishes physical-device utilities from features implemented by Asterion. Existing jailbreaks and signing workflows depend on real Apple hardware, the genuine iOS boot/security environment and, in some cases, Secure Enclave or USB/DFU interactions. They cannot simply be installed into Asterion's unfinished D22 backend. Asterion therefore links to official project documentation but does not pretend to install an incompatible tool into a virtual instance.
 
 ## Updating
 
