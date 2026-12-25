@@ -70,7 +70,7 @@ if [[ "$status" -ne 124 && "$status" -ne 137 ]]; then
     echo "D22 handoff smoke exited unexpectedly (status $status)." >&2
     exit 1
 fi
-if ! grep -Fq "[+] arm_load_macho: done" "$WORK/d22-handoff.stdout"; then
+if ! grep -Fq "[*] arm_load_macho: done" "$WORK/d22-handoff.stdout"; then
     echo "D22 XNU loader did not complete the synthetic kernel handoff." >&2
     exit 1
 fi
