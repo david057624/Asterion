@@ -262,6 +262,11 @@ static void aarch64_apple_mistral_initfn(Object *obj)
 
     aarch64_a57_initfn(obj);
     cpu = ARM_CPU(obj);
+    /* A11 executes ARMv8.1 LSE atomics. The pinned TCG translator
+     * implements LDADD/CAS but gates them on this architectural field.
+     * Keep the rest of the A57 feature baseline unchanged. */
+    cpu->isar.id_aa64isar0 =
+        FIELD_DP64(cpu->isar.id_aa64isar0, ID_AA64ISAR0, ATOMIC, 2);
     cpu->dtb_compatible = "apple,mistral";
     cpu->midr = 0x610f0990;
     /* XNU APPLEMONSOON cache definitions: 32K D / 48K I / 1M L2. */
@@ -279,6 +284,11 @@ static void aarch64_apple_monsoon_initfn(Object *obj)
 
     aarch64_a57_initfn(obj);
     cpu = ARM_CPU(obj);
+    /* A11 executes ARMv8.1 LSE atomics. The pinned TCG translator
+     * implements LDADD/CAS but gates them on this architectural field.
+     * Keep the rest of the A57 feature baseline unchanged. */
+    cpu->isar.id_aa64isar0 =
+        FIELD_DP64(cpu->isar.id_aa64isar0, ID_AA64ISAR0, ATOMIC, 2);
     cpu->dtb_compatible = "apple,monsoon";
     cpu->midr = 0x610f0890;
     /* XNU APPLEMONSOON cache definitions: 64K D / 96K I / 8M L2. */

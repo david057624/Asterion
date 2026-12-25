@@ -20,7 +20,8 @@ NVRAM="$WORK/nvram-proxy"
 LOG="$WORK/d22-handoff.log"
 
 # A tiny, structurally valid ARM64 Mach-O with one executable segment and a
-# WFI entry point. This tests the D22 loader and real D22 device-tree handoff;
+# ARMv8.1 LSE atomic self-test. A success-only WFI executes if LDADD and CASAL
+# update memory correctly. This tests the loader and real D22 device tree;
 # it is deliberately NOT an Apple kernel and cannot boot iOS.
 python3 - "$KERNEL" "$RAMDISK" "$TRUSTCACHE" "$NVRAM" <<'PY'
 import struct
@@ -34,11 +35,32 @@ vmaddr = 0xFFFFFFF007004000
 entry = vmaddr
 segment_size = 0x1000
 file_offset = 0x1000
+# In-memory data at +0x40 is initially zero. On successful atomics we
+# branch to the WFI at +0x38; failures branch to a separate infinite loop.
+code = struct.pack("<17I",
+    0x10000201,  # adr x1, data (+0x40)
+    0x52800020,  # mov w0, #1
+    0xb8200022,  # ldadd w0, w2, [x1]
+    0xb9400023,  # ldr w3, [x1]
+    0x7100047f,  # cmp w3, #1
+    0x54000141,  # b.ne fail (+0x3c)
+    0x35000122,  # cbnz w2, fail
+    0x52800024,  # mov w4, #1
+    0x528000e5,  # mov w5, #7
+    0x88e4fc25,  # casal w4, w5, [x1]
+    0xb9400023,  # ldr w3, [x1]
+    0x71001c7f,  # cmp w3, #7
+    0x54000061,  # b.ne fail
+    0x14000001,  # b pass
+    0xd503207f,  # pass: wfi
+    0x14000000,  # fail: b fail
+    0x00000000,  # data: .word 0
+)
 
 segment = struct.pack(
     "<II16sQQQQiiII",
     0x19, 72, b"__TEXT\0",
-    vmaddr, segment_size, file_offset, 4,
+    vmaddr, segment_size, file_offset, len(code),
     7, 5, 0, 0,
 )
 registers = [0] * 34
@@ -50,7 +72,7 @@ header = struct.pack(
 )
 image = header + segment + thread
 image += b"\0" * (file_offset - len(image))
-image += struct.pack("<I", 0xD503207F)  # AArch64 WFI
+image += code
 kernel.write_bytes(image)
 ramdisk.write_bytes(bytes(4096))
 trustcache.write_bytes(b"\0" * 32)
@@ -84,6 +106,35 @@ if [[ "$status" -eq 139 ]]; then
     echo "WARNING: QEMU segfaulted after the synthetic loader marker; post-loader initialization needs diagnosis." >&2
 fi
 echo "ASTERION_D22_SYNTHETIC_KERNEL_HANDOFF_MARKER_SEEN"
+
+# A separate unpaused run proves the translated guest executes LSE atomics.
+# The only route to the WFI at +0x38 is through both result checks.
+synthetic_base="$(sed -n 's/^\[\*\] kernel phy base: \(0x[[:xdigit:]]*\)$/\1/p' "$WORK/d22-handoff.stdout")"
+[[ "$synthetic_base" =~ ^0x[[:xdigit:]]+$ ]] || {
+    echo "Could not identify synthetic guest physical entrypoint." >&2
+    exit 1
+}
+printf -v pass_pc '0x%016x' "$((synthetic_base + 0x38))"
+synthetic_trace="$WORK/d22-synthetic-execution.trace"
+set +e
+timeout --signal=TERM --kill-after=3s 8s "$QEMU" \
+    -M "d22-idevice,kernelcache=$KERNEL,devicetree=$DTB,ramdisk=$RAMDISK,trustcache=$TRUSTCACHE,nvram=$NVRAM,bootargs=serial=3,ram-size=$ram_bytes" \
+    -accel tcg,thread=multi,tb-size=256 \
+    -cpu apple-mistral -smp 6 -m 3G \
+    -display none -serial none -monitor none -no-reboot \
+    -d in_asm -dfilter "${synthetic_base}+0x1000" -D "$synthetic_trace" \
+    >"$WORK/d22-synthetic-execution.stdout" 2>&1
+synthetic_status=$?
+set -e
+cat "$WORK/d22-synthetic-execution.stdout"
+if [[ "$synthetic_status" -ne 124 && "$synthetic_status" -ne 137 ]] ||
+   ! grep -Fiq "${pass_pc}:" "$synthetic_trace"; then
+    echo "D22 LSE execution regression: guest did not reach the success WFI." >&2
+    cat "$synthetic_trace" || true
+    exit 1
+fi
+echo "ASTERION_D22_LSE_ATOMICS_EXECUTED"
+
 
 # Capture a symbolized backtrace for the post-loader crash. This is diagnostic
 # only: the current smoke does not claim that the guest XNU entrypoint ran.
@@ -142,4 +193,54 @@ if [[ -n "$REAL_KERNEL" ]]; then
         echo "WARNING: QEMU segfaulted after the real-kernel loader marker; XNU execution was not validated." >&2
     fi
     echo "ASTERION_D22_REAL_KERNELCACHE_HANDOFF_MARKER_SEEN"
+
+    # Unlike the paused loader check, this is a bounded guest execution run.
+    # A timeout is not a boot success. Preserve translated blocks, exceptions,
+    # and serial output for diagnosing the next real XNU boot blocker.
+    execution_trace="$WORK/d22-real-kernel-execution.trace"
+    execution_log="$WORK/d22-real-kernel-execution.stdout"
+    set +e
+    (
+        # Cap each diagnostic file at 64 MiB on the Ubuntu CI runner.
+        ulimit -f 65536
+        timeout --signal=TERM --kill-after=3s 15s "$QEMU" \
+            -M "d22-idevice,kernelcache=$REAL_KERNEL,devicetree=$DTB,ramdisk=$RAMDISK,trustcache=$TRUSTCACHE,nvram=$NVRAM,bootargs=serial=3,ram-size=$ram_bytes" \
+            -accel tcg,thread=multi,tb-size=256 \
+            -cpu apple-mistral -smp 6 -m 3G \
+            -display none -serial "file:$WORK/d22-real-kernel-execution.serial" -monitor none -no-reboot \
+            -d in_asm,int,guest_errors,unimp -D "$execution_trace" \
+            >"$execution_log" 2>&1
+    )
+    execution_status=$?
+    set -e
+    cat "$execution_log"
+    echo "D22 genuine XNU execution exit: $execution_status (timeout is not a boot)"
+    # Match the Mach-O entrypoint mapped into guest physical memory, rather
+    # than interpreting the host's loader marker as guest execution.
+    python3 - "$execution_log" "$execution_trace" <<'PYTHON'
+import re
+import sys
+from pathlib import Path
+
+host = Path(sys.argv[1]).read_text(errors="replace")
+trace = Path(sys.argv[2]).read_text(errors="replace")
+low = re.search(r"arm_load_macho: low: (0x[0-9a-f]+)", host)
+entry = re.search(r"pc = (0x[0-9a-f]+)", host)
+base = re.search(r"kernel phy base: (0x[0-9a-f]+)", host)
+if not all((low, entry, base)):
+    raise SystemExit("Cannot identify mapped guest entrypoint")
+pc = int(base[1], 16) + int(entry[1], 16) - int(low[1], 16)
+if not re.search(rf"(?mi)^0x0*{pc:x}:", trace):
+    raise SystemExit("Genuine XNU entrypoint was not observed in translated code")
+print(f"ASTERION_D22_REAL_KERNEL_ENTRY_OBSERVED pc=0x{pc:x}")
+if "Taking exception" in trace:
+    exception = trace[trace.index("Taking exception"):].splitlines()[:5]
+    print("First reported exception:\n" + "\n".join(exception))
+PYTHON
+    if [[ "$execution_status" -ne 124 && "$execution_status" -ne 137 ]]; then
+        echo "D22 execution stopped unexpectedly (exit $execution_status)." >&2
+        exit 1
+    fi
+    echo "D22 execution diagnostics captured; iOS userspace NOT verified."
+
 fi
