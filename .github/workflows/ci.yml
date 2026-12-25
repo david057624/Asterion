@@ -49,6 +49,7 @@ jobs:
               - 'tests/test-t8015-usb-gadget.c'
               - 'ci/d22-cpu-start-fixture.py'
               - 'ci/d22-cpu-start-smoke.sh'
+              - 'ci/d22-uao-smoke.py'
               - 'ci/d22-fiq-overlap-smoke.py'
               - 'ci/d22-fast-ipi-smoke.py'
               - 'ci/d22-fast-ipi-affinity-smoke.py'
@@ -272,6 +273,38 @@ jobs:
             "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
             "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
             "$RUNNER_TEMP/d22-handoff/cpu-start"
+
+      - name: Verify A11 architected UAO context and permission behavior (synthetic)
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/d22-handoff/uao"
+          work="$(mktemp -d "$RUNNER_TEMP/d22-uao-work.XXXXXX")/guest"
+          mkdir -p "$logs"
+          retain_uao_logs() {
+            for name in result.json host.stdout guest.trace; do
+              if [[ -f "$work/$name" ]]; then
+                cp "$work/$name" "$logs/$name"
+              fi
+            done
+          }
+          trap retain_uao_logs EXIT
+          python3 ci/d22-uao-smoke.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
+            "$work"
+          python3 - "$work/result.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          r = json.loads(Path(sys.argv[1]).read_text())
+          assert r["architectural_uao_permission_verified"] is True
+          assert r["old_missing_uao_reproduced"] is False
+          assert not r["failure_pcs"] and len(r["pass_pcs"]) == 2
+          assert r["normal_ios_or_springboard_verified"] is False
+          for core, data in zip((0,4), r["synthetic_guest_words"]):
+              assert data["id_uao"] == 1 and data["register_one"] == 1 << 23
+              assert data["reset_uao"] == data["immediate_zero"] == 0
+              assert data["fault_count"] == 4 and data["completion"] == 0x600 + core
+          PY
 
       - name: Verify independent T8015 AIC and virtual timer FIQ levels (synthetic)
         run: |

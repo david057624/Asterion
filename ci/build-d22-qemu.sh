@@ -381,6 +381,11 @@ static void aarch64_apple_mistral_initfn(Object *obj)
      * checks as well as the PSTATE bit; advertise FEAT_PAN (v8.1). */
     cpu->isar.id_aa64mmfr1 =
         FIELD_DP64(cpu->isar.id_aa64mmfr1, ID_AA64MMFR1, PAN, 1);
+    /* The actual A11 XNU context switch saves/restores PSTATE.UAO.
+     * Use pinned QEMU's architected FEAT_UAO, including its normal EL0
+     * access checks and UAO/PAN-aware LDTR/STTR permissions. No stub. */
+    cpu->isar.id_aa64mmfr2 =
+        FIELD_DP64(cpu->isar.id_aa64mmfr2, ID_AA64MMFR2, UAO, 1);
     cpu->dtb_compatible = "apple,mistral";
     cpu->midr = 0x610f0990;
     /* XNU APPLEMONSOON cache definitions: 32K D / 48K I / 1M L2. */
@@ -407,6 +412,11 @@ static void aarch64_apple_monsoon_initfn(Object *obj)
      * checks as well as the PSTATE bit; advertise FEAT_PAN (v8.1). */
     cpu->isar.id_aa64mmfr1 =
         FIELD_DP64(cpu->isar.id_aa64mmfr1, ID_AA64MMFR1, PAN, 1);
+    /* The actual A11 XNU context switch saves/restores PSTATE.UAO.
+     * Use pinned QEMU's architected FEAT_UAO, including its normal EL0
+     * access checks and UAO/PAN-aware LDTR/STTR permissions. No stub. */
+    cpu->isar.id_aa64mmfr2 =
+        FIELD_DP64(cpu->isar.id_aa64mmfr2, ID_AA64MMFR2, UAO, 1);
     cpu->dtb_compatible = "apple,monsoon";
     cpu->midr = 0x610f0890;
     /* XNU APPLEMONSOON cache definitions: 64K D / 96K I / 8M L2. */
