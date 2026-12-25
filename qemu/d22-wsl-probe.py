@@ -229,7 +229,8 @@ def install_runtime(root: Path, cache: Path, members: dict[str, str], wheel: Pat
     return binary, python
 
 
-def prepare(instance: Path, work: Path, root: Path, python: Path, virtual: bool, *, log) -> dict[str, str]:
+def prepare(instance: Path, work: Path, root: Path, python: Path, virtual: bool, *,
+            product: str, log) -> dict[str, str]:
     ipsw = instance / "Firmware/firmware.ipsw"
     print("Verifying local official IPSW (6.2 GB SHA-256)…", flush=True)
     verify_ipsw(ipsw)
@@ -237,7 +238,8 @@ def prepare(instance: Path, work: Path, root: Path, python: Path, virtual: bool,
     restore = work / "restore"
     tools = root / "tools"
     py = str(python)
-    checked([py, str(tools / "d22-ipsw-extract.py"), str(ipsw), "--output", str(assets)], log=log)
+    checked([py, str(tools / "d22-ipsw-extract.py"), str(ipsw), "--output", str(assets),
+             "--restore-product", product], log=log)
     dtb, fat, kernel = work / "device-tree.bin", work / "kernelcache.fat", work / "kernelcache.arm64"
     checked([py, str(tools / "d22-img4-extract.py"), str(assets / "devicetree.im4p"), "--lzfse", "--output", str(dtb)], log=log)
     checked([py, str(tools / "d22-img4-extract.py"), str(assets / "kernelcache.im4p"), "--lzfse", "--output", str(fat)], log=log)
@@ -247,7 +249,7 @@ def prepare(instance: Path, work: Path, root: Path, python: Path, virtual: bool,
     if virtual:
         virtual_dtb = work / "virtual-device-tree.bin"
         checked([py, str(tools / "d22-virtual-boot-context.py"), str(dtb), "--output", str(virtual_dtb),
-                 "--virtual-bridges", "--virtual-fixed-opp"], log=log)
+                 "--expect-model", product, "--virtual-bridges", "--virtual-fixed-opp"], log=log)
         dtb = virtual_dtb
     # Same empty NVV3 bank format as the genuine direct-kernel CI handoff;
     # no device-specific identity or signing material is synthesized.
@@ -273,7 +275,7 @@ def run(instance: Path, *, virtual: bool, bootfb_preview: bool = False) -> int:
     session = {"session": prefix, "pid": os.getpid(), "start": process_start(os.getpid()),
                "instance": str(instance), "launcher": str(Path(__file__).resolve()),
                "log": log_path.name, "virtual_driver_probe": virtual, "verified_normal_ios": False,
-               "bootfb_preview": bootfb_preview}
+               "product_type": config["product_type"], "bootfb_preview": bootfb_preview}
     if bootfb_preview:
         session["preview_metadata"] = prefix + "-bootfb.json"
     def stage(name: str, detail: str) -> None:
@@ -297,9 +299,10 @@ def run(instance: Path, *, virtual: bool, bootfb_preview: bool = False) -> int:
                 check_host()
                 members, wheel = runtime_files(RUNTIME_ROOT)
                 binary, python = install_runtime(RUNTIME_ROOT, cache, members, wheel, log=log)
-                stage("preparing-firmware", "Preparing local official 20F66 IPSW into disposable restore inputs.")
+                stage("preparing-firmware", f"Preparing local 20F66 restore inputs for {config['product_type']}.")
                 with tempfile.TemporaryDirectory(prefix="run-", dir=slot) as tmp:
-                    fields = prepare(instance, Path(tmp), RUNTIME_ROOT, python, virtual, log=log)
+                    fields = prepare(instance, Path(tmp), RUNTIME_ROOT, python, virtual,
+                                     product=config["product_type"], log=log)
                     env = os.environ.copy()
                     # Ignore inherited display switches. Only this explicit
                     # diagnostic mode owns a private QMP endpoint.

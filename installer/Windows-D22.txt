@@ -43,7 +43,10 @@ The app uses your instance's Firmware/firmware.ipsw, verifies the exact
 known official archive SHA-256, extracts the original restore APFS ramdisk,
 trust cache, decoded DT and ARM64 kernelcache locally and creates an empty
 virtual NVRAM proxy. The explicitly labeled virtual-driver-probe mode
-creates only the existing disposable development DT; it does NOT produce
+checks the decoded device tree against the instance (iPhone10,3 uses
+D22AP and iPhone10,6 uses D221AP) before preparing a disposable copy.
+If the model or restore payload digests differ, the launch stops before
+QEMU starts. The disposable tree does not provide
 personalized Apple boot authorization. Keep normal iOS boot disabled until
 real installed userspace is demonstrated.
 

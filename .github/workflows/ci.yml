@@ -196,9 +196,16 @@ jobs:
           echo "$IPSW_SHA256  $RUNNER_TEMP/d22-16.5.ipsw" | sha256sum --check -
 
       - name: Extract and decode the real D22 device tree
+        env:
+          # Match the Windows iPhone X profile. The independent cold ANS
+          # observer has a separate, exact D221AP device-tree digest pin.
+          RESTORE_PRODUCT: ${{ ((github.event_name == 'workflow_dispatch' && inputs.ans_discovery) || (github.event_name == 'push' && needs.detect-changes.outputs.ans_discovery == 'true')) && 'iPhone10,6' || 'iPhone10,3' }}
         run: |
-          python3 tools/d22-ipsw-extract.py "$RUNNER_TEMP/d22-16.5.ipsw" --output "$RUNNER_TEMP/d22-firmware"
+          python3 tools/d22-ipsw-extract.py "$RUNNER_TEMP/d22-16.5.ipsw" --output "$RUNNER_TEMP/d22-firmware" \
+            --restore-product "$RESTORE_PRODUCT"
           .venv/bin/python tools/d22-img4-extract.py "$RUNNER_TEMP/d22-firmware/devicetree.im4p" --lzfse --output "$RUNNER_TEMP/d22-firmware/device-tree.d22ap.bin"
+          python3 tools/d22-virtual-boot-context.py "$RUNNER_TEMP/d22-firmware/device-tree.d22ap.bin" \
+            --expect-model "$RESTORE_PRODUCT" --output "$RUNNER_TEMP/d22-model-check.dtb"
           .venv/bin/python tools/d22-img4-extract.py "$RUNNER_TEMP/d22-firmware/kernelcache.im4p" --lzfse --output "$RUNNER_TEMP/d22-firmware/kernelcache.fat"
           python3 tools/d22-macho-inspect.py "$RUNNER_TEMP/d22-firmware/kernelcache.fat" --extract-arm64 "$RUNNER_TEMP/d22-firmware/kernelcache.arm64" --json "$RUNNER_TEMP/d22-firmware/kernelcache-inspection.json"
           python3 tools/d22-macho-inspect.py "$RUNNER_TEMP/d22-firmware/kernelcache.arm64" --check-d22-loader --json "$RUNNER_TEMP/d22-firmware/kernelcache-arm64-inspection.json"

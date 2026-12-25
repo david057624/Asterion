@@ -41,15 +41,18 @@ The six CPU profiles currently use the Cortex-A57 TCG execution backend with App
 
 ## Extracting iPhone X IPSW assets
 
-Use the D22-specific extractor to select the iPhone X `D22AP` BuildIdentity
-(`iPhone10,3` or `iPhone10,6`) and extract its manifest-referenced assets:
+The shared 20F66 IPSW has two iPhone X boards. The Windows launcher selects
+`d22ap` for `iPhone10,3` and `d221ap` for `iPhone10,6`. For a manual restore
+probe, use a fresh directory and specify the matching product.
 
 ```sh
-python3 tools/d22-ipsw-extract.py /path/to/iPhone10,3_16.5_20F66_Restore.ipsw -o d22-firmware
+python3 tools/d22-ipsw-extract.py /path/to/firmware.ipsw --restore-product iPhone10,3 -o d22-firmware
 ```
 
-The script inventories the kernelcache, device tree, restore ramdisk and
-trust-cache entries present in that identity. It does not unpack unrelated
+This requires a unique customer erase identity and checks the archive
+digests of the kernelcache, device tree, restore ramdisk and both trust
+caches. Omit `--restore-product` for the general inventory mode, which
+can select the other board based on manifest order. The tool does not unpack unrelated
 firmware, decrypt IMG4/IM4P payloads, or create a device-specific NVRAM proxy.
 A successful extraction is therefore only the firmware-preparation stage;
 the extracted kernelcache may still need legitimate decryption before it can

@@ -7,6 +7,7 @@ import tarfile
 import json
 import os
 from pathlib import Path
+import plistlib
 import signal
 import struct
 import subprocess
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +30,7 @@ def module(name, path):
 
 probe = module("d22_probe", ROOT / "qemu/d22-wsl-probe.py")
 packager = module("d22_pack", ROOT / "ci/package-d22-wsl.py")
+extractor = module("d22_extract", ROOT / "tools/d22-ipsw-extract.py")
 
 
 def write(path, data=b"placeholder\n"):
@@ -143,6 +146,73 @@ class RuntimeIntegrityTests(unittest.TestCase):
                 probe.runtime_files(dest)
 
 
+class RestoreBoardTests(unittest.TestCase):
+    def setUp(self):
+        self.members = {}
+        self.identities = []
+        for board in ("d221ap", "d22ap"):
+            roles = {}
+            for role in (*extractor.RESTORE_ROLES, "SEP"):
+                path = f"{board}/{role}"
+                payload = path.encode()
+                self.members[path] = payload
+                roles[role] = {"Info": {"Path": path}, "Digest": hashlib.sha384(payload).digest()}
+            self.identities.append({"Info": {"DeviceClass": board, "Variant": "Customer Erase Install (IPSW)"},
+                                    "Manifest": roles})
+        self.manifest = {"SupportedProductTypes": ["iPhone10,3", "iPhone10,6"],
+                         "ProductBuildVersion": "20F66", "BuildIdentities": self.identities}
+
+    def extract(self, product, output):
+        path = output.with_suffix(".ipsw")
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("BuildManifest.plist", plistlib.dumps(self.manifest))
+            for name, data in self.members.items():
+                archive.writestr(name, data)
+        return subprocess.run([sys.executable, str(ROOT / "tools/d22-ipsw-extract.py"), str(path),
+                               "--restore-product", product, "--output", str(output)],
+                              capture_output=True, text=True, timeout=10)
+
+    def test_explicit_board_beats_archive_order_and_only_extracts_restore_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for product, board in (("iPhone10,3", "d22ap"), ("iPhone10,6", "d221ap")):
+                dest = Path(tmp) / board
+                result = self.extract(product, dest)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                metadata = json.loads((dest / "buildmanifest-metadata.json").read_text())
+                self.assertEqual(metadata["device_class"], board)
+                self.assertEqual(len(metadata["components"]), 5)
+                self.assertFalse((dest / "sep-firmware.im4p").exists())
+                for label, item in metadata["components"].items():
+                    self.assertTrue(item["archive_digest_matches"])
+                    self.assertEqual((dest / extractor.output_filename(label)).read_bytes(),
+                                     f"{board}/{item['manifest_key']}".encode())
+                self.identities.reverse()
+
+    def test_wrong_variant_unknown_board_and_ambiguous_or_incomplete_identity_never_fall_back(self):
+        def select():
+            return extractor.restore_identity(self.manifest, "iPhone10,3")
+        identity = self.identities[1]
+        self.identities.append(identity)
+        with self.assertRaisesRegex(ValueError, "found 2"):
+            select()
+        self.identities.pop()
+        for key, value in (("DeviceClass", "d22ap-extra"), ("Variant", "Customer Upgrade Install (IPSW)")):
+            with mock.patch.dict(identity["Info"], {key: value}), self.assertRaisesRegex(ValueError, "found 0"):
+                select()
+        with mock.patch.dict(self.manifest, {"SupportedProductTypes": ["iPhone10,6"]}), self.assertRaises(ValueError):
+            select()
+        del identity["Manifest"]["RestoreTrustCache"]
+        with self.assertRaisesRegex(ValueError, "RestoreTrustCache"):
+            select()
+
+    def test_mismatched_device_tree_digest_stops_extraction(self):
+        self.members["d22ap/DeviceTree"] = self.members["d221ap/DeviceTree"]
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.extract("iPhone10,3", Path(tmp) / "out")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("devicetree: archive bytes differ", result.stderr)
+
+
 class HostAndFirmwareTests(unittest.TestCase):
     def test_non_wsl_and_wsl1_rejected(self):
         with mock.patch.object(probe.platform, "system", return_value="Linux"), \
@@ -201,11 +271,14 @@ class HostAndFirmwareTests(unittest.TestCase):
                 work = root / "native Linux work"
                 work.mkdir()
                 with mock.patch.object(probe, "verify_ipsw"), mock.patch.object(probe, "checked") as checked:
-                    fields = probe.prepare(instance, work, root / "Program Files/Asterion", Path(sys.executable), virtual, log=None)
+                    fields = probe.prepare(instance, work, root / "Program Files/Asterion", Path(sys.executable),
+                                           virtual, product="iPhone10,3", log=None)
                 calls = [call.args[0] for call in checked.call_args_list]
                 self.assertEqual(calls[0][2], str(instance / "Firmware/firmware.ipsw"))
-                self.assertEqual(len(calls[0]), 5)
+                self.assertEqual(calls[0][5:], ["--restore-product", "iPhone10,3"])
                 self.assertEqual(any("--virtual-bridges" in args for args in calls), virtual)
+                if virtual:
+                    self.assertEqual(calls[-1][calls[-1].index("--expect-model") + 1], "iPhone10,3")
                 self.assertEqual(fields["D22_BOOTARGS"], "serial=3 rd=md0 -v")
                 self.assertEqual(fields["D22_TB_SIZE"], "256")
                 self.assertEqual((work / "nvram-proxy").stat().st_size, 8192)

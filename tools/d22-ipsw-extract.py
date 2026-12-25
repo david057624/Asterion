@@ -15,8 +15,9 @@ import sys
 import zipfile
 from pathlib import Path, PurePosixPath
 
-TARGET_PRODUCTS = {"iPhone10,3", "iPhone10,6"}
-TARGET_BOARD_PREFIX = "d22"
+PRODUCT_BOARDS = {"iPhone10,3": "d22ap", "iPhone10,6": "d221ap"}
+TARGET_PRODUCTS = set(PRODUCT_BOARDS)
+RESTORE_ROLES = ("KernelCache", "DeviceTree", "RestoreRamDisk", "RestoreTrustCache", "StaticTrustCache")
 COMPONENTS = {
     "KernelCache": "kernelcache",
     "RestoreKernelCache": "restore-kernelcache",
@@ -52,11 +53,35 @@ def safe_member_path(value: str) -> str:
     return str(path)
 
 
+def restore_identity(manifest: dict, product: str) -> dict:
+    """Select a single complete restore identity for this instance, regardless of ZIP order."""
+    if manifest.get("ProductBuildVersion") != "20F66" or product not in manifest["SupportedProductTypes"]:
+        raise ValueError(f"Expected the iOS 16.5 20F66 IPSW for {product}")
+    board = PRODUCT_BOARDS[product]
+    matches = []
+    for identity in manifest.get("BuildIdentities", []):
+        info = identity.get("Info", {})
+        if (info.get("DeviceClass", "").lower() == board and
+                info.get("Variant") == "Customer Erase Install (IPSW)"):
+            matches.append(identity)
+    if len(matches) != 1:
+        raise ValueError(f"Expected one {board} customer erase identity for {product}, found {len(matches)}")
+    components = matches[0].get("Manifest", {})
+    for role in RESTORE_ROLES:
+        component = components.get(role, {})
+        digest = component.get("Digest")
+        if not component.get("Info", {}).get("Path") or not isinstance(digest, bytes) or len(digest) != 48:
+            raise ValueError(f"Missing {board} restore component or SHA-384 digest for {role}")
+    return matches[0]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ipsw", type=Path)
     parser.add_argument("-o", "--output", type=Path, default=Path("d22-firmware"))
     parser.add_argument("--list", action="store_true", help="list selected assets without extracting")
+    parser.add_argument("--restore-product", choices=sorted(TARGET_PRODUCTS),
+                        help="extract only the five verified 20F66 restore inputs for this iPhone X product")
     args = parser.parse_args()
 
     if not args.ipsw.is_file():
@@ -79,27 +104,16 @@ def main() -> int:
                     f"{', '.join(sorted(supported_products)) or 'no product types'}."
                 )
 
-            # ProductType is stored at manifest level. Individual D22 board
-            # names are lowercase (d221ap and d22ap).
-            matches = [
-                identity for identity in identities
-                if str(identity.get("Info", {}).get("DeviceClass", "")).lower()
-                .startswith(TARGET_BOARD_PREFIX)
-            ]
-            if not matches:
-                raise ValueError(
-                    f"No D22 board identity found; supported products are "
-                    f"{', '.join(sorted(supported_products))}."
-                )
-
-            # Prefer the first restore identity with the full boot component set.
-            identity = max(
-                matches,
-                key=lambda item: sum(
-                    key in item.get("Manifest", {})
-                    for key in ("KernelCache", "DeviceTree", "RestoreRamDisk")
-                ),
-            )
+            if args.restore_product:
+                identity = restore_identity(manifest, args.restore_product)
+            else:
+                # Preserve archive order for the general inventory tool.
+                matches = [item for item in identities if
+                           str(item.get("Info", {}).get("DeviceClass", "")).lower() in PRODUCT_BOARDS.values()]
+                if not matches:
+                    raise ValueError("No D22 board identity found")
+                identity = max(matches, key=lambda item: sum(
+                    key in item.get("Manifest", {}) for key in ("KernelCache", "DeviceTree", "RestoreRamDisk")))
             info = identity.get("Info", {})
             print(f"Build: {build}")
             print(f"Supported products: {', '.join(sorted(supported_products & TARGET_PRODUCTS))}")
@@ -120,6 +134,8 @@ def main() -> int:
                 ),
             }
             for key, label in COMPONENTS.items():
+                if args.restore_product and key not in RESTORE_ROLES:
+                    continue
                 entry = component_manifest.get(key)
                 if not isinstance(entry, dict):
                     continue
@@ -212,6 +228,8 @@ def main() -> int:
                 )
                 if expected and matches_manifest:
                     print(f"  BuildManifest {algorithm.upper()} digest: verified")
+                elif args.restore_product:
+                    raise ValueError(f"{label}: archive bytes differ from the selected restore identity")
                 elif expected:
                     shared_roles = manifest_component.get("archive_path_shared_by")
                     if shared_roles and manifest_component.get("personalize_required"):

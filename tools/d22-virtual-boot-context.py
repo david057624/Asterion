@@ -23,7 +23,7 @@ MAX_DEPTH = 128
 
 
 def virtual_context(source: bytes, nonce: bytes, *, virtual_bridges: bool = False,
-                    virtual_fixed_opp: bool = False) -> bytes:
+                    virtual_fixed_opp: bool = False, expect_model: str | None = None) -> bytes:
     if len(nonce) != 8:
         raise ValueError("virtual boot nonce must contain 8 bytes")
     if virtual_fixed_opp and not virtual_bridges:
@@ -68,6 +68,11 @@ def virtual_context(source: bytes, nonce: bytes, *, virtual_bridges: bool = Fals
         if path in all_paths:
             raise ValueError("duplicate device-tree node path")
         all_paths.add(path)
+        if depth == 0 and expect_model is not None:
+            pos, length = props.get(b"model", (0, 0))
+            model = bytes(data[pos:pos + length]).rstrip(b"\0")
+            if path != "/device-tree" or model != expect_model.encode("ascii"):
+                raise ValueError(f"Decoded device tree does not match {expect_model}")
         if path == CHOSEN:
             found.update(props)
         if path == MANIFEST:
@@ -189,6 +194,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--expect-model", choices=("iPhone10,3", "iPhone10,6"),
+                        help="check the decoded root model before creating the virtual context")
     parser.add_argument("--virtual-bridges", action="store_true",
                         help="also describe the modeled reset-zero virtual bridge registers (not physical tunables)")
     parser.add_argument("--virtual-fixed-opp", action="store_true",
@@ -197,11 +204,13 @@ def main() -> int:
     try:
         result = virtual_context(args.input.read_bytes(), secrets.token_bytes(8),
                                  virtual_bridges=args.virtual_bridges,
-                                 virtual_fixed_opp=args.virtual_fixed_opp)
+                                 virtual_fixed_opp=args.virtual_fixed_opp, expect_model=args.expect_model)
         # Do not overwrite any input or previously generated context.
         with args.output.open("xb") as destination:
             destination.write(result)
         print("Created virtual D22 nonce handoff (development only; not signed).")
+        if args.expect_model:
+            print(f"Verified decoded device tree model {args.expect_model}.")
         if args.virtual_bridges:
             print("Added reset-value virtual bridge setup only; no physical calibration.")
         if args.virtual_fixed_opp:
