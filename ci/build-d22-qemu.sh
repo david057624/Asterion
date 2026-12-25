@@ -140,6 +140,46 @@ machine_path.write_text(machine)
 PY
 echo "Installed the Apple T8015 PMGR model; optional secondary node is guarded." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
+# Map only the architected CoreSight LAR/LSR pairs used by real XNU's
+# CPU debug initialization. This does not implement a debugger or trace port.
+install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-t8015-coresight.c" \
+    "$SOURCE_DIR/hw/misc/apple-t8015-coresight.c"
+install -D -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-t8015-coresight.h" \
+    "$SOURCE_DIR/include/hw/misc/apple-t8015-coresight.h"
+
+python3 - "$SOURCE_DIR/hw/misc/meson.build" "$SOURCE_DIR/hw/arm/t8015-idevice.c" <<'PYCORESIGHT'
+from pathlib import Path
+import sys
+
+meson_path, machine_path = map(Path, sys.argv[1:3])
+meson = meson_path.read_text()
+apple_line = "softmmu_ss.add(files('apple-t8015-coresight.c'))"
+if apple_line not in meson:
+    marker = "softmmu_ss.add(files('apple-pmgr.c'))"
+    if meson.count(marker) != 1:
+        raise SystemExit("Could not uniquely locate PMGR registration for CoreSight")
+    meson = meson.replace(marker, marker + "\n" + apple_line, 1)
+meson_path.write_text(meson)
+
+machine = machine_path.read_text()
+include_line = '#include "hw/misc/apple-t8015-coresight.h"'
+if include_line not in machine:
+    marker = '#include "hw/misc/apple-pmgr.h"'
+    if machine.count(marker) != 1:
+        raise SystemExit("Could not uniquely locate PMGR include for CoreSight")
+    machine = machine.replace(marker, marker + "\n" + include_line, 1)
+
+marker = "    xnu_init_memory(&s->bootinfo, s, devicetree, (const uint8_t *)nvram_proxy_data, &entry, as, sysmem, &s->pc_pa, &s->bootargs_pa);"
+call = """    apple_t8015_coresight_create(
+        arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/cpus"));"""
+if "apple_t8015_coresight_create(" not in machine:
+    if machine.count(marker) != 1:
+        raise SystemExit("Could not uniquely locate D22 memory init for CoreSight")
+    machine = machine.replace(marker, marker + "\n" + call, 1)
+machine_path.write_text(machine)
+PYCORESIGHT
+echo "Installed DT CPU CoreSight software-lock pairs (no debug/trace port)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
 # Install the T8015 three-channel watchdog with its WD0 bark interrupt.
 install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-t8015-wdt.c" \
     "$SOURCE_DIR/hw/misc/apple-t8015-wdt.c"

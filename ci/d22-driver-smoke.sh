@@ -89,6 +89,34 @@ assert_equal(0xa5)
 emit(0xf900003f, 0xf9400022, 0xf100005f)
 branches.append(len(code))
 emit(0x54000001)
+# CPU0's genuine CoreSight LAR fault was 0x208010fb0. Each software
+# lock exposes LSR bit0 (exists) and bit1 (locked). Test the real key,
+# wrong-key relock, read-only status and isolation across components/CPUs.
+def select_lock(address):
+    emit(0xd2800001 | ((address & 0xffff) << 5),
+         0xf2a00001 | (((address >> 16) & 0xffff) << 5),
+         0xf2c00001 | (((address >> 32) & 0xffff) << 5))
+
+def test_coresight_lock(address, independent):
+    select_lock(address)
+    emit(0xb9400422)  # ldr w2, [x1, #4] (LSR)
+    assert_equal(3)   # lock exists, locked
+    emit(0x5299caa3, 0x72b8b583, 0xb9000023, 0xb9400422)
+    assert_equal(1)   # LAR key 0xc5acce55 unlocks this only
+    emit(0xb900043f, 0xb9400422)  # LSR itself is read-only
+    assert_equal(1)
+    select_lock(independent)
+    emit(0xb9400422)
+    assert_equal(3)   # unrelated component/CPU stayed locked
+    select_lock(address)
+    emit(0xb900003f, 0xb9400422)  # write zero to LAR relocks
+    assert_equal(3)
+
+test_coresight_lock(0x208010fb0, 0x208030fb0)
+test_coresight_lock(0x208030fb0, 0x208110fb0)
+test_coresight_lock(0x208110fb0, 0x208530fb0)
+test_coresight_lock(0x208530fb0, 0x208010fb0)
+
 emit(0x14000001)        # branch to a distinct success block
 passed = len(code)
 emit(0xd503207f)        # success: WFI
@@ -136,6 +164,7 @@ echo "ASTERION_D22_PMGR_HIGH_BUS_RANGE_TESTED"
 echo "ASTERION_D22_PMGR_AUX_MMIO_TESTED"
 echo "ASTERION_D22_PMGR_AUX_64BIT_TESTED"
 echo "ASTERION_D22_PMGR_AUX_POWER_STATE_TESTED"
+echo "ASTERION_D22_CORESIGHT_LOCK_PAIRS_TESTED"
 
 DEV_DTB="$WORK/d22-virtual-nonce.dtb"
 python3 "$REPO/tools/d22-virtual-boot-context.py" "$DTB" --output "$DEV_DTB" --virtual-bridges --virtual-fixed-opp
