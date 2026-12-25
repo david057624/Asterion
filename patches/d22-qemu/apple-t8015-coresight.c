@@ -6,8 +6,13 @@
  *
  * XNU wrote the architectural LAR key at CPU0 coresight-reg + 0xfb0
  * and its decoded initialization also writes component + 0x20000 + 0xfb0.
- * Map only those architected LAR/LSR pairs for the six DT-declared CPU
- * apertures, leaving all other registers unimplemented.
+ * Map those architected LAR/LSR pairs for the six DT-declared CPU
+ * apertures. With real secondary starts, XNU #348 then loaded the
+ * first three per-core CPMU counter snapshots (64-bit, +0x200/208/210
+ * in the +0x20000 component). Apple's public XNU osfmk/arm64/kpc.c
+ * identifies ACC_CPMU_PMC0_OFFSET as 0x200. Expose exactly those three
+ * inactive, reset-zero read-only snapshots: the TCG CPU profile does
+ * not count Apple-specific events. No performance measurement is claimed.
  *
  * References: Arm CoreSight SoC TRM DDI0480 (Lock Status Register);
  * Linux v6.12 include/linux/coresight.h and
@@ -34,6 +39,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(AppleT8015CoresightState, APPLE_T8015_CORESIGHT)
 #define CORESIGHT_LOCKEXIST     (1u << 0)
 #define CORESIGHT_LOCKGRANT    (1u << 1)
 #define T8015_CORESIGHT_CPUS    6
+#define TYPE_APPLE_T8015_CPMU_SNAPSHOT "apple.t8015-cpmu-snapshot"
+#define T8015_CPMU_COMPONENT    0x20000
+#define T8015_CPMU_PMC0         0x200
+#define T8015_CPMU_SNAPSHOT_SIZE (3 * 8)
 
 struct AppleT8015CoresightState {
     SysBusDevice parent_obj;
@@ -107,9 +116,89 @@ static const TypeInfo apple_coresight_info = {
     .class_init = apple_coresight_class_init,
 };
 
+/*
+ * Read-only snapshot aperture for PMC0..2. No program/enable/overflow
+ * register model exists, so these counters are inactive and read zero.
+ * Do not invent advancing cycle/instruction counts or permit writes.
+ * Strictly accept the 64-bit accesses in the observed kernel sequence,
+ * not arbitrary data reads from the rest of CoreSight.
+ */
+OBJECT_DECLARE_SIMPLE_TYPE(AppleT8015CpmuSnapshotState, APPLE_T8015_CPMU_SNAPSHOT)
+
+struct AppleT8015CpmuSnapshotState {
+    SysBusDevice parent_obj;
+    MemoryRegion iomem;
+};
+
+static bool apple_cpmu_snapshot_accepts(void *opaque, hwaddr offset,
+                                        unsigned size, bool is_write,
+                                        MemTxAttrs attrs)
+{
+    (void)opaque;
+    (void)attrs;
+    return !is_write && size == 8 && !(offset & 7) &&
+           offset < T8015_CPMU_SNAPSHOT_SIZE;
+}
+
+static uint64_t apple_cpmu_snapshot_read(void *opaque, hwaddr offset,
+                                         unsigned size)
+{
+    (void)opaque;
+    (void)offset;
+    (void)size;
+    return 0;
+}
+
+static void apple_cpmu_snapshot_write(void *opaque, hwaddr offset,
+                                       uint64_t value, unsigned size)
+{
+    /* The accepts callback rejects all writes before dispatch. */
+    (void)opaque;
+    (void)offset;
+    (void)value;
+    (void)size;
+}
+
+static const MemoryRegionOps apple_cpmu_snapshot_ops = {
+    .read = apple_cpmu_snapshot_read,
+    .write = apple_cpmu_snapshot_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 8,
+    .valid.max_access_size = 8,
+    .valid.unaligned = false,
+    .valid.accepts = apple_cpmu_snapshot_accepts,
+    .impl.min_access_size = 8,
+    .impl.max_access_size = 8,
+};
+
+static void apple_cpmu_snapshot_init(Object *obj)
+{
+    AppleT8015CpmuSnapshotState *s = APPLE_T8015_CPMU_SNAPSHOT(obj);
+
+    memory_region_init_io(&s->iomem, obj, &apple_cpmu_snapshot_ops, s,
+                          TYPE_APPLE_T8015_CPMU_SNAPSHOT,
+                          T8015_CPMU_SNAPSHOT_SIZE);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
+}
+
+static void apple_cpmu_snapshot_class_init(ObjectClass *klass, void *data)
+{
+    DEVICE_CLASS(klass)->user_creatable = false;
+    (void)data;
+}
+
+static const TypeInfo apple_cpmu_snapshot_info = {
+    .name = TYPE_APPLE_T8015_CPMU_SNAPSHOT,
+    .parent = TYPE_SYS_BUS_DEVICE,
+    .instance_size = sizeof(AppleT8015CpmuSnapshotState),
+    .instance_init = apple_cpmu_snapshot_init,
+    .class_init = apple_cpmu_snapshot_class_init,
+};
+
 static void apple_coresight_register_types(void)
 {
     type_register_static(&apple_coresight_info);
+    type_register_static(&apple_cpmu_snapshot_info);
 }
 
 type_init(apple_coresight_register_types);
@@ -118,6 +207,15 @@ static void apple_coresight_map_pair(hwaddr address)
 {
     DeviceState *dev = qdev_new(TYPE_APPLE_T8015_CORESIGHT);
     SysBusDevice *bus = SYS_BUS_DEVICE(dev);
+    sysbus_realize_and_unref(bus, &error_fatal);
+    sysbus_mmio_map_overlap(bus, 0, address, -10);
+}
+
+static void apple_cpmu_snapshot_map(hwaddr address)
+{
+    DeviceState *dev = qdev_new(TYPE_APPLE_T8015_CPMU_SNAPSHOT);
+    SysBusDevice *bus = SYS_BUS_DEVICE(dev);
+
     sysbus_realize_and_unref(bus, &error_fatal);
     sysbus_mmio_map_overlap(bus, 0, address, -10);
 }
@@ -170,10 +268,13 @@ void apple_t8015_coresight_create(XNUDTNode *cpus)
         bases[index] = base;
 
         apple_coresight_map_pair(base + T8015_CORESIGHT_LAR);
-        apple_coresight_map_pair(base + 0x20000 + T8015_CORESIGHT_LAR);
+        apple_coresight_map_pair(base + T8015_CPMU_COMPONENT + T8015_CORESIGHT_LAR);
+        apple_cpmu_snapshot_map(base + T8015_CPMU_COMPONENT + T8015_CPMU_PMC0);
         fprintf(stderr, "D22 CPU%u CoreSight software locks mapped at "
                 "0x%" PRIx64 " and 0x%" PRIx64 "\n", index,
                 base + T8015_CORESIGHT_LAR,
-                base + 0x20000 + T8015_CORESIGHT_LAR);
+                base + T8015_CPMU_COMPONENT + T8015_CORESIGHT_LAR);
+        fprintf(stderr, "D22 CPU%u inactive CPMU snapshots mapped at 0x%" PRIx64 "\n",
+                index, base + T8015_CPMU_COMPONENT + T8015_CPMU_PMC0);
     }
 }

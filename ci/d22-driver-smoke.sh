@@ -117,6 +117,16 @@ test_coresight_lock(0x208030fb0, 0x208110fb0)
 test_coresight_lock(0x208110fb0, 0x208530fb0)
 test_coresight_lock(0x208530fb0, 0x208010fb0)
 
+# Real #348 multicore XNU loads three 64-bit CPMU snapshots per core
+# (GPA 0x208030200 in CI; a different core in the local actual restore).
+# No Apple counting engine exists yet: these exact snapshots are inactive.
+for cpu in range(6):
+    select_lock(0x208030200 + cpu * 0x100000)
+    for read in (0xf9400022, 0xf9400422, 0xf9400822):  # LDR X2 at 0, 8, 16
+        emit(read, 0xf100005f)  # cmp x2, #0
+        branches.append(len(code))
+        emit(0x54000001)
+
 emit(0x14000001)        # branch to a distinct success block
 passed = len(code)
 emit(0xd503207f)        # success: WFI
@@ -165,6 +175,7 @@ echo "ASTERION_D22_PMGR_AUX_MMIO_TESTED"
 echo "ASTERION_D22_PMGR_AUX_64BIT_TESTED"
 echo "ASTERION_D22_PMGR_AUX_POWER_STATE_TESTED"
 echo "ASTERION_D22_CORESIGHT_LOCK_PAIRS_TESTED"
+echo "ASTERION_D22_CORESIGHT_INACTIVE_PMC_READS_TESTED"
 
 DEV_DTB="$WORK/d22-virtual-nonce.dtb"
 python3 "$REPO/tools/d22-virtual-boot-context.py" "$DTB" --output "$DEV_DTB" --virtual-bridges --virtual-fixed-opp
