@@ -2,7 +2,7 @@
 
 ## Verified on Windows x64
 
-The native D22 machine runs a headless direct-kernel test for iPhone10,3, iOS 16.5 build 20F66. The synthetic guest reads the boot argument header through x0 and writes a marker to UART0. The real XNU test checks the CPU 0 trace against the physical address calculated from LC_UNIXTHREAD. The trace reached 0x471c4570. XNU printed the loader version and Darwin Image4 Validator version, then panicked with "failed to read boot nonce hash". Userspace and SpringBoard have not started.
+The native D22 machine runs a headless direct-kernel test for iPhone10,3, iOS 16.5 build 20F66. The synthetic guest reads the boot argument header through x0, checks UAO register readback and writes a marker to UART0. The real XNU test checks the CPU 0 trace against the physical address calculated from LC_UNIXTHREAD. The trace reached 0x471c4570. XNU printed the loader version and Darwin Image4 Validator version, then panicked with "failed to read boot nonce hash". Userspace and SpringBoard have not started.
 
 The direct loader uses a synthetic empty CHRP bank, ramdisk and trust cache. It does not reproduce the Apple boot chain or supply personalized boot state. A successful entry check can therefore include a panic. Inspect the serial log for the actual outcome. The next milestone requires a legitimate source of boot state compatible with Image4 validation.
 
@@ -34,7 +34,7 @@ The script checks out the pinned fork, applies the same machine changes as Linux
 
 ## Machine changes
 
-- The Apple CPU profiles use QEMU's implementation of LSE atomics and Privileged Access Never. XNU executes LDADD and MSR PAN during early initialization.
+- The Apple CPU profiles use QEMU's implementation of LSE atomics, Privileged Access Never and User Access Override (UAO). XNU executes LDADD and MSR PAN during early initialization.
 - The six boot video fields use fixed 64-bit widths. The loader checks that deviceTreeP is at byte 96 on Windows and Linux.
 - The device tree describes a single 8192-byte NVRAM bank. The test creates an empty CHRP v2 image with a header checksum and Adler-32, following [the XNU CHRP reader](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.121.2/iokit/Kernel/IONVRAMCHRPHandler.cpp).
 - The entry trace is filtered to the expected physical PC. Exception diagnostics share a 1 MiB capture limit. An early QEMU exit or a missing entry trace fails the test.

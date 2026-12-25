@@ -44,13 +44,23 @@ code = [
     0x72A00044,  # movk w4, #2, lsl #16
     0x6B04007F,  # cmp w3, w4
     0x54000001,  # b.ne park (patched below)
+    # Verify the CPU actually implements UAO. The fork silently skips
+    # unknown register accesses, so start the readback register at zero.
+    0x52A01005,  # movz w5, #0x80, lsl #16 (PSTATE.UAO)
+    0xAA1F03E6,  # mov x6, xzr
+    0xD5184285,  # msr UAO, x5
+    0xD5384286,  # mrs x6, UAO
+    0xD518429F,  # msr UAO, xzr
+    0x6B0600BF,  # cmp w5, w6
+    0x54000001,  # b.ne park
     0xD2C00041,  # movz x1, #2, lsl #32
     0xF2A5CC01,  # movk x1, #0x2e60, lsl #16
 ]
 for byte in b"ASTERION_D22_GUEST_ENTRY_OK\n":
     code.append(0x52800002 | (byte << 5))  # movz w2, #byte
     code.append(0xB9002022)                # str w2, [x1, #0x20]
-code[4] |= (len(code) - 4) << 5
+for branch in (4, 11):
+    code[branch] |= (len(code) - branch) << 5
 code.extend([0xD503207F, 0x17FFFFFF])  # park: wfi; b park
 payload = struct.pack(f"<{len(code)}I", *code)
 
@@ -102,7 +112,7 @@ fi
 
 echo "ASTERION_D22_SYNTHETIC_KERNEL_HANDOFF_MARKER_SEEN"
 if ! grep -Fxq "ASTERION_D22_GUEST_ENTRY_OK" "$LOG"; then
-    echo "D22 guest did not confirm boot_args and UART0 execution." >&2
+    echo "D22 guest did not confirm boot_args, UAO and UART0 execution." >&2
     exit 1
 fi
 

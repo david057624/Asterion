@@ -269,6 +269,9 @@ static void aarch64_apple_mistral_initfn(Object *obj)
     /* Privileged Access Never is enabled by XNU before platform init. */
     cpu->isar.id_aa64mmfr1 = FIELD_DP64(cpu->isar.id_aa64mmfr1,
                                        ID_AA64MMFR1, PAN, 1);
+    /* XNU reads and writes PSTATE.UAO alongside PAN during startup. */
+    cpu->isar.id_aa64mmfr2 = FIELD_DP64(cpu->isar.id_aa64mmfr2,
+                                       ID_AA64MMFR2, UAO, 1);
     cpu->dtb_compatible = "apple,mistral";
     cpu->midr = 0x610f0990;
     /* XNU APPLEMONSOON cache definitions: 32K D / 48K I / 1M L2. */
@@ -292,6 +295,9 @@ static void aarch64_apple_monsoon_initfn(Object *obj)
     /* Privileged Access Never is enabled by XNU before platform init. */
     cpu->isar.id_aa64mmfr1 = FIELD_DP64(cpu->isar.id_aa64mmfr1,
                                        ID_AA64MMFR1, PAN, 1);
+    /* XNU reads and writes PSTATE.UAO alongside PAN during startup. */
+    cpu->isar.id_aa64mmfr2 = FIELD_DP64(cpu->isar.id_aa64mmfr2,
+                                       ID_AA64MMFR2, UAO, 1);
     cpu->dtb_compatible = "apple,monsoon";
     cpu->midr = 0x610f0890;
     /* XNU APPLEMONSOON cache definitions: 64K D / 96K I / 8M L2. */
