@@ -66,6 +66,10 @@ def main():
             if accel=="tcg":
                 idx=cmd.index("-qtest")
                 del cmd[idx:idx+2]
+                # QEMU otherwise creates an implicit empty block backend.
+                # Discovery still rejects every block backend, including an
+                # explicitly attached scratch fixture; do not weaken C gate.
+                cmd.append("-nodefaults")
             result=subprocess.run(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE,timeout=45)
             log=result.stderr.decode(errors="replace")

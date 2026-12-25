@@ -146,7 +146,7 @@ def command(qemu, files, dt, nvram, serial, *, enabled=True, accel="tcg,thread=s
     return [str(qemu), "-M", machine, "-accel", accel, "-cpu", "apple-mistral",
             "-smp", "6", "-m", "3G", "-display", "none",
             "-serial", f"file:{path_arg(serial)}", "-monitor", "none",
-            "-no-reboot"]
+            "-nodefaults", "-no-reboot"]
 
 def bounded(command, log, seconds):
     def limits():
