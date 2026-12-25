@@ -67,6 +67,8 @@ jobs:
               - 'ci/d22-fiq-overlap-smoke.py'
               - 'ci/d22-fast-ipi-smoke.py'
               - 'ci/d22-fast-ipi-affinity-smoke.py'
+              - 'ci/d22-pid1-wait-trace-gates.py'
+              - 'tests/test-d22-pid1-wait-logic.c'
               - 'ci/d22-restore-smoke.sh'
               - 'ci/d22-restore-text.py'
               - 'tools/d22-restore-range.py'
@@ -500,6 +502,25 @@ jobs:
             "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
             "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" | tee "$logs/qtest.txt"
           grep -Fxq ASTERION_D22_USB_GADGET_QTEST_SYNTHETIC_TRANSPORT_OK "$logs/qtest.txt"
+
+      - name: Verify exact-stock PID1 wait diagnostic isolation (no guest execution)
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/d22-handoff/pid1-wait-trace"
+          mkdir -p "$logs"
+          cc -std=c11 -O2 -Wall -Wextra -Werror \
+            -I patches/d22-qemu/pid1-wait-trace \
+            tests/test-d22-pid1-wait-logic.c \
+            -o "$RUNNER_TEMP/test-d22-pid1-wait-logic"
+          "$RUNNER_TEMP/test-d22-pid1-wait-logic" | tee "$logs/core.txt"
+          grep -Fxq 'PASS: exact branch, wrapper exclusion, exact entry/return, target/thread/event/state agreement and later-return rejection' "$logs/core.txt"
+          python3 -B ci/d22-pid1-wait-trace-gates.py \
+            --qemu "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            --default-log "$RUNNER_TEMP/d22-handoff/d22-handoff.stdout" \
+            --default-log "$RUNNER_TEMP/d22-handoff/d22-synthetic-execution.stdout" \
+            --default-log "$RUNNER_TEMP/d22-handoff/d22-real-kernel-execution.stdout" | tee "$logs/negative-gates.txt"
+          test "$(grep -c '^ASTERION_PID1_WAIT_NEGATIVE_' "$logs/negative-gates.txt")" = 10
+          test "$(grep -c '^ASTERION_PID1_WAIT_DEFAULT_NO_TRACE ' "$logs/negative-gates.txt")" = 3
 
       - name: Verify private Unix-QMP boot framebuffer preview (synthetic guest only)
         run: |

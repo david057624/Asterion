@@ -1,0 +1,362 @@
+
+#ifndef CONFIG_USER_ONLY
+#include "hw/arm/d22-wait-trace.h"
+#include "exec/address-spaces.h"
+#include "qemu/rcu.h"
+#include "qemu/bswap.h"
+#include "qemu/error-report.h"
+#include "sysemu/runstate.h"
+#include "sysemu/tcg.h"
+#include "sysemu/qtest.h"
+#include "sysemu/block-backend.h"
+
+/* Explicit host-only diagnostic. Single-TCG only. No guest write, no
+ * MMIO reads: every descriptor and metadata field must reside in normal
+ * system RAM. No user-address translation, no event-pointer dereference.
+ */
+bool d22_wait_trace_enabled;
+static bool d22_wait_started, d22_wait_reported, d22_wait_overflow;
+static bool d22_wait_incomplete;
+static unsigned d22_wait_attempts, d22_wait_count, d22_wait_mapping_rejects;
+static D22WaitRecord d22_wait_records[D22_WAIT_LIMIT];
+static MemoryRegion *d22_wait_board_ram;
+static uint64_t d22_wait_board_base;
+#define D22_WAIT_ATTEMPT_LIMIT 2000000U
+#define D22_RAM_START UINT64_C(0x40000000)
+#define D22_RAM_END UINT64_C(0x100000000)
+#define D22_PA_MASK UINT64_C(0x0000ffffffffffff)
+
+static bool d22_wait_ram_read(uint64_t pa, void *out, size_t n)
+{
+    hwaddr xlat, len = n;
+    if (!d22_wait_board_ram || d22_wait_board_base != D22_RAM_START ||
+        pa < D22_RAM_START || pa >= D22_RAM_END || !n || n > D22_RAM_END-pa) {
+        return false;
+    }
+    RCU_READ_LOCK_GUARD();
+    MemoryRegion *mr = address_space_translate(&address_space_memory, pa,
+                                               &xlat, &len, false,
+                                               MEMTXATTRS_UNSPECIFIED);
+    if (mr != d22_wait_board_ram || xlat != pa-d22_wait_board_base ||
+        !memory_region_is_ram(mr) || memory_region_is_ram_device(mr) ||
+        memory_region_is_rom(mr) || memory_region_is_protected(mr) || len < n ||
+        xlat > memory_region_size(mr) || n > memory_region_size(mr)-xlat) {
+        return false;
+    }
+    memcpy(out, (const uint8_t *)memory_region_get_ram_ptr(mr) + xlat, n);
+    return true;
+}
+
+/* Restricted TTBR1 stage-1 walk: little-endian 16KiB granule, 25..48 VA bits,
+ * no stage-2, canonical high VA, AF=1, privileged-only terminal descriptor.
+ * Descriptor memory and final field are each independently normal RAM.
+ * This deliberately fails closed outside the known supported regime, and
+ * does not use the architectural page walker or update AF/dirty state.
+ */
+static bool d22_wait_read(CPUARMState *env, uint64_t va, void *out, size_t n)
+{
+    uint64_t tcr = env->cp15.tcr_el[1].raw_tcr;
+    unsigned va_bits = 64 - ((tcr >> 16) & 63);
+    unsigned level, start, root_bits, shift;
+    uint64_t table, desc, mask, pa, top, pa_mask;
+    unsigned ips = (tcr >> 32) & 7;
+    uint8_t raw[8];
+
+    if (arm_current_el(env) != 1 || !(env->cp15.sctlr_el[1] & 1) ||
+        (env->cp15.sctlr_el[1] & (UINT64_C(1) << 25)) ||
+        (arm_hcr_el2_eff(env) & HCR_VM) ||
+        ((tcr >> 30) & 3) != 1 || (tcr & (UINT64_C(1) << 23)) ||
+        va_bits < 25 || va_bits > 48 || ips > 2 ||
+        !n || n > 16 || (va & 0x3fff) + n > 0x4000) {
+        return false;
+    }
+    pa_mask = (UINT64_C(1) << (32+4*ips)) - 1;
+    top = ~((UINT64_C(1) << va_bits) - 1);
+    if ((va & top) != top) {
+        return false;
+    }
+    start = 3 - (va_bits - 15) / 11;
+    root_bits = va_bits - (14 + 11 * (3-start));
+    if (!root_bits || root_bits > 11) {
+        return false;
+    }
+    mask = (UINT64_C(1) << (root_bits+3)) - 1;
+    table = env->cp15.ttbr1_el[1] & D22_PA_MASK & ~mask;
+    if (table & ~pa_mask) {
+        return false;
+    }
+    for (level = start; level <= 3; ++level) {
+        shift = 14 + 11 * (3-level);
+        mask = (UINT64_C(1) << (level == start ? root_bits : 11)) - 1;
+        if (!d22_wait_ram_read(table + (((va >> shift) & mask) * 8), raw, 8)) {
+            return false;
+        }
+        desc = ldq_le_p(raw);
+        if (!(desc & 1) || (desc & D22_PA_MASK & ~pa_mask)) {
+            return false;
+        }
+        if (level != 3 && (desc & 2)) {
+            table = desc & D22_PA_MASK & ~UINT64_C(0x3fff);
+            continue;
+        }
+        if ((level == 0) || (level == 3 && !(desc & 2)) ||
+            !(desc & (UINT64_C(1) << 10)) || (desc & (UINT64_C(1) << 6))) {
+            return false;
+        }
+        mask = (UINT64_C(1) << shift) - 1;
+        pa = (desc & D22_PA_MASK & ~mask) | (va & mask);
+        return d22_wait_ram_read(pa, out, n);
+    }
+    return false;
+}
+
+static bool d22_wait_field(CPUARMState *env, uint64_t base, unsigned off,
+                           void *out, size_t n)
+{
+    return base >= UINT64_C(0xffff000000000000) && !(base & 7) &&
+           base <= UINT64_MAX - off && base+off <= UINT64_MAX - n &&
+           d22_wait_read(env, base+off, out, n);
+}
+static bool d22_wait_u64(CPUARMState *env, uint64_t base, unsigned off,
+                         uint64_t *v)
+{
+    uint8_t raw[8];
+    if (!d22_wait_field(env, base, off, raw, sizeof(raw))) {
+        return false;
+    }
+    *v = ldq_le_p(raw);
+    return true;
+}
+static bool d22_wait_u32(CPUARMState *env, uint64_t base, unsigned off,
+                         uint32_t *v)
+{
+    uint8_t raw[4];
+    if (!d22_wait_field(env, base, off, raw, sizeof(raw))) {
+        return false;
+    }
+    *v = ldl_le_p(raw);
+    return true;
+}
+
+enum D22WaitIdentity { D22_ID_NO, D22_ID_TARGET, D22_ID_UNREADABLE };
+static enum D22WaitIdentity d22_wait_identity(CPUARMState *env,
+                                              uint64_t thread, uint64_t *tid)
+{
+    uint64_t ro, proc;
+    uint32_t pid, flags;
+    uint8_t uuid[16];
+    static const uint8_t stock[16] = {0xba,0xbc,0x0c,0x9d,0xbf,0x6e,0x35,0x13,
+                                     0x8b,0xa8,0xc8,0xe8,0x76,0xf3,0x11,0x9a};
+    if (!d22_wait_u64(env, thread, 0x350, &ro) ||
+        !d22_wait_u64(env, ro, 0x10, &proc) ||
+        !d22_wait_u32(env, proc, 0x60, &pid)) {
+        return D22_ID_UNREADABLE;
+    }
+    if (pid != 1) {
+        return D22_ID_NO; /* no other process metadata collected */
+    }
+    if (!d22_wait_u32(env, proc, 0x454, &flags) ||
+        !d22_wait_field(env, proc, 0x5a4, uuid, sizeof(uuid))) {
+        return D22_ID_UNREADABLE;
+    }
+    if (!(flags & 0x4000) || memcmp(uuid, stock, sizeof(uuid))) {
+        return D22_ID_NO;
+    }
+    if (!d22_wait_u64(env, thread, 0x3f0, tid) || !*tid) {
+        return D22_ID_UNREADABLE;
+    }
+    return D22_ID_TARGET;
+}
+
+void HELPER(d22_wait_trace)(CPUARMState *env, uint64_t pc,
+                            uint64_t target, uint32_t kind)
+{
+    uint64_t thread, tid, event = 0;
+    uint32_t state;
+    enum D22WaitIdentity id;
+    if (!d22_wait_trace_enabled || d22_wait_reported || d22_wait_overflow ||
+        arm_current_el(env) != 1) {
+        return;
+    }
+    if (++d22_wait_attempts > D22_WAIT_ATTEMPT_LIMIT) {
+        d22_wait_overflow = true;
+        return;
+    }
+    thread = env->cp15.tpidr_el[1];
+    id = d22_wait_identity(env, thread, &tid);
+    if (id == D22_ID_UNREADABLE) {
+        ++d22_wait_mapping_rejects;
+        /* After target evidence exists, a dropped attribution might be its
+         * common return. Never claim an outstanding block across this gap. */
+        if (d22_wait_count) {
+            d22_wait_incomplete = true;
+        }
+        return;
+    }
+    if (id != D22_ID_TARGET) {
+        return;
+    }
+    if (kind == D22_WAIT_ENTER &&
+        (!d22_wait_u32(env, thread, 0x150, &state) ||
+         !d22_wait_u64(env, thread, 0x18, &event))) {
+        d22_wait_overflow = true; /* target event evidence incomplete */
+        return;
+    }
+    if (kind == D22_WAIT_ENTER && (!(state & 1) || !event)) {
+        event = 0; /* still record this entry so older waits cannot match */
+    }
+    if (d22_wait_count == D22_WAIT_LIMIT) {
+        d22_wait_overflow = true;
+        return;
+    }
+    d22_wait_records[d22_wait_count++] = (D22WaitRecord) {
+        .thread = thread, .tid = tid, .event = event, .pc = pc,
+        .target = target, .kind = kind,
+    };
+}
+
+static void d22_wait_stop(void *opaque, bool running, RunState state)
+{
+    const D22WaitRecord *entry = NULL, *call = NULL;
+    unsigned i, matches = 0;
+    CPUState *cs;
+    (void)opaque;
+    if (running) {
+        d22_wait_started = true;
+        return;
+    }
+    if (!d22_wait_started || d22_wait_reported || state != RUN_STATE_PAUSED) {
+        return;
+    }
+    d22_wait_reported = true;
+    if (!d22_wait_overflow && !d22_wait_incomplete) {
+        for (i = 0; i < d22_wait_count; ++i) {
+            const D22WaitRecord *r = &d22_wait_records[i];
+            const D22WaitRecord *c = d22_wait_pending_call(
+                d22_wait_records, d22_wait_count, i);
+            if (!c) {
+                continue;
+            }
+            CPU_FOREACH(cs) {
+                CPUARMState *env = &ARM_CPU(cs)->env;
+                uint64_t tid, event, cont;
+                uint32_t st;
+                if (d22_wait_identity(env, r->thread, &tid) == D22_ID_TARGET &&
+                    d22_wait_u32(env, r->thread, 0x150, &st) &&
+                    d22_wait_u64(env, r->thread, 0x18, &event) &&
+                    d22_wait_u64(env, r->thread, 0x88, &cont) &&
+                    d22_wait_final_match(r, tid, st, event, cont)) {
+                    ++matches;
+                    entry = r;
+                    call = c;
+                    break;
+                }
+            }
+        }
+    }
+    if (matches == 1 && entry && call) {
+        fprintf(stderr, "ASTERION_D22_PID1_WAIT_TRACE {\"status\":\"matched_outstanding_block\","
+                "\"tid\":%" PRIu64 ",\"caller_pc\":\"0x%" PRIx64 "\","
+                "\"branch_target\":\"0x%" PRIx64 "\",\"block_entry_pc\":\"0x%" PRIx64 "\","
+                "\"event_equal\":true,\"common_return_observed\":false,\"state_wait\":true,"
+                "\"target_exec_verified\":true,\"attempts\":%u,\"target_records\":%u,"
+                "\"mapping_rejects\":%u,\"overflow\":false}\n",
+                entry->tid, call->pc, call->target, entry->pc, d22_wait_attempts,
+                d22_wait_count, d22_wait_mapping_rejects);
+    } else {
+        fprintf(stderr, "ASTERION_D22_PID1_WAIT_TRACE {\"status\":\"no_verified_causal_callsite\","
+                "\"attempts\":%u,\"target_records\":%u,\"mapping_rejects\":%u,"
+                "\"matches\":%u,\"incomplete\":%s,\"overflow\":%s}\n",
+                d22_wait_attempts, d22_wait_count, d22_wait_mapping_rejects,
+                matches, d22_wait_incomplete ? "true" : "false",
+                d22_wait_overflow ? "true" : "false");
+    }
+    memset(d22_wait_records, 0, sizeof(d22_wait_records));
+    fflush(stderr);
+}
+
+static bool d22_wait_hash(const char *path, uint64_t expected_size,
+                          const char *wanted)
+{
+    FILE *f;
+    struct stat st;
+    GChecksum *h;
+    uint8_t buf[65536];
+    size_t n, total = 0;
+    bool okay;
+    if (!path || !*path) {
+        return false;
+    }
+    f = fopen(path, "rb");
+    if (!f) {
+        return false;
+    }
+    if (fstat(fileno(f), &st) || !S_ISREG(st.st_mode) ||
+        st.st_size < 0 || (uint64_t)st.st_size != expected_size) {
+        fclose(f);
+        return false;
+    }
+    h = g_checksum_new(G_CHECKSUM_SHA256);
+    while ((n = fread(buf, 1, sizeof(buf), f))) {
+        if (n > expected_size-total) {
+            break;
+        }
+        total += n;
+        g_checksum_update(h, buf, n);
+    }
+    okay = feof(f) && !ferror(f) && total == expected_size &&
+           !strcmp(wanted, g_checksum_get_string(h));
+    g_checksum_free(h);
+    fclose(f);
+    return okay;
+}
+
+bool d22_wait_trace_enable(const char *kernel, const char *dt,
+                           const char *ramdisk, const char *trustcache,
+                           const char *nvram, const char *bootargs,
+                           const char *cpu_type, uint64_t ram, unsigned cpus,
+                           bool ramfb, bool other_diagnostic)
+{
+    const char *opt = getenv("ASTERION_D22_PID1_WAIT_TRACE");
+    if (!opt) {
+        return true;
+    }
+    const char *reason = NULL;
+    if (strcmp(opt, "1")) {
+        reason = "invalid-opt";
+    } else if (!tcg_enabled() || qtest_enabled() || qtest_driver()) {
+        reason = "qtest-or-non-tcg";
+    } else if (blk_next(NULL)) {
+        reason = "block-backend";
+    } else if (qemu_tcg_mttcg_enabled()) {
+        reason = "mttcg";
+    } else if (other_diagnostic) {
+        reason = "competing-mode";
+    } else if (ramfb || !cpu_type || !bootargs || cpus != 6 ||
+               ram != UINT64_C(3221225472) ||
+               strcmp(cpu_type, ARM_CPU_TYPE_NAME("apple-mistral")) ||
+               strcmp(bootargs, "serial=3 rd=md0 -v")) {
+        reason = "wrong-profile";
+    } else if (!d22_wait_hash(kernel, 50888704, "e6fa75598f47b5a9460a60913e2ac8e4cd6cd60eb475bb31da65b68ffbcfdad5") ||
+               !d22_wait_hash(dt, 186740, "be1d2ef2b661de82e33c7a0de9f214c5b94255e257f9539ac6fcb5f68a646f64") ||
+               !d22_wait_hash(ramdisk, 106954752, "abf6d0281cffd6fdead38043e0a6291189164d2c06383218adcb95d8dc25efc8") ||
+               !d22_wait_hash(trustcache, 5546, "6157a12dfbf2a3ef6b6467a60b9679853229e986a8a98cb28dedfe05fd5591f5") ||
+               !d22_wait_hash(nvram, 8192, "57d40b9870dddd53d1338310ba8859ebe0b6b80cf1250dbb6918221643b91a05")) {
+        reason = "wrong-stock-input";
+    }
+    if (reason) {
+        error_report("D22 PID1 wait trace refused: %s", reason);
+        return false;
+    }
+    d22_wait_trace_enabled = true;
+    qemu_add_vm_change_state_handler(d22_wait_stop, NULL);
+    return true;
+}
+void d22_wait_trace_set_ram(MemoryRegion *mr, uint64_t base)
+{
+    if (d22_wait_trace_enabled) {
+        d22_wait_board_ram = mr;
+        d22_wait_board_base = base;
+    }
+}
+#endif

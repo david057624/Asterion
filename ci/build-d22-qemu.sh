@@ -935,6 +935,11 @@ echo "Applied isolated D22 USB gadget QTest fixture (no guest USB)." | tee -a "$
 python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-usb-cold-discovery.py" "$SOURCE_DIR"
 echo "Applied optional USB first-access observer (default hidden; no USB controller)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
+# Opt-in exact-stock target PID1 wait-callsite observer. Ordinary guests have
+# no instrumentation or output; never changes firmware, timing or devices.
+python3 "$GITHUB_WORKSPACE/patches/d22-qemu/pid1-wait-trace/install.py" "$SOURCE_DIR"
+echo "Applied optional exact-stock PID1 wait-origin diagnostic (default off)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 
