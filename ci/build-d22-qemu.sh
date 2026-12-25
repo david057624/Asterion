@@ -932,6 +932,8 @@ python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-ans-discovery.py" "$SOURCE_D
 echo "Applied optional cold ANS observer (default hidden; no firmware, DMA or disk)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-usb-gadget-qtest.py" "$SOURCE_DIR"
 echo "Applied isolated D22 USB gadget QTest fixture (no guest USB)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-usb-cold-discovery.py" "$SOURCE_DIR"
+echo "Applied optional USB first-access observer (default hidden; no USB controller)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
