@@ -15,7 +15,7 @@ Required environment variables:
   D22_DEVICETREE   Decoded D22AP Apple device tree
   D22_RAMDISK      D22 ramdisk image
   D22_TRUSTCACHE   Trust-cache payload expected by the D22 loader
-  D22_NVRAM        NVRAM proxy blob (at least 8192 bytes)
+  D22_NVRAM        NVRAM proxy bank (exactly 8192 bytes)
 
 Optional:
   D22_RAM_SIZE     RAM size, e.g. 3G (default: 3G)
@@ -54,7 +54,7 @@ require_file "trust cache" "$TRUSTCACHE"
 require_file "NVRAM proxy" "$NVRAM"
 
 nvram_bytes="$(wc -c < "$NVRAM" | tr -d ' ')"
-[[ "$nvram_bytes" -ge 8192 ]] || fail "NVRAM proxy must contain at least 8192 bytes (found $nvram_bytes)."
+[[ "$nvram_bytes" -eq 8192 ]] || fail "NVRAM proxy must contain exactly 8192 bytes (found $nvram_bytes)."
 
 # Validate the exact thin Mach-O structure consumed by the pinned loader.
 # Unknown encryption metadata is reported as a warning, never as proof of plaintext.

@@ -79,7 +79,11 @@ image += code
 kernel.write_bytes(image)
 ramdisk.write_bytes(bytes(4096))
 trustcache.write_bytes(b"\0" * 32)
-nvram.write_bytes(b"\0" * 8192)
+# An empty NVV3 variable store, not device identity or security data.
+# XNU rejects a zero-filled proxy; it needs a correctly-sized bank header.
+nvram_header = struct.pack("<III4BII", 0x4e565633, 8192, 1,
+                           0x7f, 0, 1, 0, 4096, 4096)
+nvram.write_bytes(nvram_header + b"\xff" * (8192 - len(nvram_header)))
 PY
 
 ram_bytes=3221225472
@@ -253,6 +257,13 @@ PYTHON
         echo "D22 execution stopped unexpectedly (exit $execution_status)." >&2
         exit 1
     fi
+    # On the pinned iOS 16.5 kernel this line is emitted only after the
+    # early NVRAM handler initializes. Require it to catch NVRAM regressions.
+    if ! grep -Fq "Darwin Image4 Validator Version" "$WORK/d22-real-kernel-execution.serial"; then
+        echo "D22 did not reach Image4 initialization after NVRAM bring-up." >&2
+        exit 1
+    fi
+    echo "ASTERION_D22_IMAGE4_INIT_OBSERVED"
     echo "D22 execution diagnostics captured; iOS userspace NOT verified."
 
 fi

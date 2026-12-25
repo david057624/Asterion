@@ -489,7 +489,65 @@ if old_cpu0 in xnu:
     xnu = xnu.replace(old_cpu0, new_cpu_nodes, 1)
 elif new_cpu_nodes not in xnu:
     raise SystemExit("Could not locate the original cpu0 timebase device-tree block")
+# The static D22 device-tree template has zero bank size/count; XNU's
+# IODTNVRAM would receive a zero-sized bank and dereference a null buffer.
+# This direct loader accepts exactly one 8 KiB emulated proxy bank and no
+# physical NOR controller. Publish the corresponding boot-time properties.
+nvram_anchor = """    prop = arm_get_xnu_devicetree_prop(node, "nvram-proxy-data");
+    memset(prop->value, 0, prop->length);
+    memcpy(prop->value, nvram_proxy_data, 8192);
+    prop = arm_get_xnu_devicetree_prop(node, "nvram-total-size");
+    if (!prop) {
+        uint64_t data = 8192;
+        arm_add_xnu_devicetree_prop(root, "nvram-total-size", sizeof(uint32_t), (char *)&data, "/device-tree/chosen");
+    } else { *(uint32_t *)prop->value = 8192; }"""
+nvram_block = """    prop = arm_get_xnu_devicetree_prop(node, "nvram-proxy-data");
+    if (!prop || prop->length != 8192) {
+        fprintf(stderr, "D22: expected an 8192-byte nvram-proxy-data property\\n");
+        exit(EXIT_FAILURE);
+    }
+    memcpy(prop->value, nvram_proxy_data, 8192);
+
+    /* Single emulated bank, no physical/raw NOR controller. */
+    const struct { const char *name; uint32_t value; } nvram_props[] = {
+        { "nvram-total-size", 8192 },
+        { "nvram-bank-size", 8192 },
+        { "nvram-bank-count", 1 },
+        { "nvram-current-bank", 0 },
+        { "nvram-raw", 0 },
+    };
+    for (unsigned int i = 0; i < G_N_ELEMENTS(nvram_props); i++) {
+        uint32_t value = GUINT32_TO_LE(nvram_props[i].value);
+        prop = arm_get_xnu_devicetree_prop(node, nvram_props[i].name);
+        if (prop) {
+            if (prop->length != sizeof(value)) {
+                fprintf(stderr, "D22: invalid %s property size\\n", nvram_props[i].name);
+                exit(EXIT_FAILURE);
+            }
+            memcpy(prop->value, &value, sizeof(value));
+        } else {
+            arm_add_xnu_devicetree_prop(root, nvram_props[i].name,
+                sizeof(value), (char *)&value, "/device-tree/chosen");
+        }
+    }"""
+if xnu.count(nvram_anchor) != 1:
+    raise SystemExit("Could not uniquely locate the D22 NVRAM proxy setup")
+xnu = xnu.replace(nvram_anchor, nvram_block, 1)
 xnu_path.write_text(xnu)
+
+# Reject short/truncated proxy files before copying 8192 bytes in xnu.c.
+machine = machine_path.read_text()
+old_nvram = """    g_file_get_contents(s->nvram_fn, &nvram_proxy_data, &nvram_proxy_len, NULL);
+    assert(nvram_proxy_data != NULL);"""
+new_nvram = """    if (!g_file_get_contents(s->nvram_fn, &nvram_proxy_data, &nvram_proxy_len, NULL)
+        || nvram_proxy_len != 8192) {
+        fprintf(stderr, "D22: NVRAM proxy must be exactly 8192 bytes\\n");
+        g_free(nvram_proxy_data);
+        exit(EXIT_FAILURE);
+    }"""
+if machine.count(old_nvram) != 1:
+    raise SystemExit("Could not uniquely locate the D22 NVRAM input read")
+machine_path.write_text(machine.replace(old_nvram, new_nvram, 1))
 PY
 
 # Expand the T8015 AIC to all six CPU interfaces.
