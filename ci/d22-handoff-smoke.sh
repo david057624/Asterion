@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+QEMU="${1:?usage: d22-handoff-smoke.sh QEMU DEVICE_TREE WORK_DIR}"
+DTB="${2:?missing decoded D22 device tree}"
+WORK="${3:?missing work directory}"
+mkdir -p "$WORK"
+[[ -x "$QEMU" ]] || { echo "D22 QEMU binary is not executable: $QEMU" >&2; exit 2; }
+[[ -s "$DTB" ]] || { echo "Decoded D22 device tree is missing: $DTB" >&2; exit 2; }
+
+KERNEL="$WORK/synthetic-d22-kernelcache"
+RAMDISK="$WORK/empty-ramdisk"
+TRUSTCACHE="$WORK/synthetic-trustcache"
+NVRAM="$WORK/nvram-proxy"
+LOG="$WORK/d22-handoff.log"
+
+# A tiny, structurally valid ARM64 Mach-O with one executable segment and a
+# WFI entry point. This tests the D22 loader and real D22 device-tree handoff;
+# it is deliberately NOT an Apple kernel and cannot boot iOS.
+python3 - "$KERNEL" "$RAMDISK" "$TRUSTCACHE" "$NVRAM" <<'PY'
+import struct
+import sys
+from pathlib import Path
+
+kernel, ramdisk, trustcache, nvram = map(Path, sys.argv[1:])
+magic = 0xFEEDFACF
+cpu_type = 0x0100000C
+vmaddr = 0xFFFFFFF007004000
+entry = vmaddr
+segment_size = 0x1000
+file_offset = 0x1000
+
+segment = struct.pack(
+    "<II16sQQQQiiII",
+    0x19, 72, b"__TEXT\0",
+    vmaddr, segment_size, file_offset, 4,
+    7, 5, 0, 0,
+)
+registers = [0] * 34
+registers[32] = entry
+thread = struct.pack("<IIII", 0x5, 288, 6, 68) + struct.pack("<34Q", *registers)
+header = struct.pack(
+    "<IiiIIIII",
+    magic, cpu_type, 0, 2, 2, len(segment) + len(thread), 0, 0,
+)
+image = header + segment + thread
+image += b"\0" * (file_offset - len(image))
+image += struct.pack("<I", 0xD503207F)  # AArch64 WFI
+kernel.write_bytes(image)
+ramdisk.write_bytes(b"")
+trustcache.write_bytes(b"\0" * 32)
+nvram.write_bytes(b"\0" * 8192)
+PY
+
+ram_bytes=3221225472
+set +e
+timeout --signal=TERM --kill-after=3s 8s "$QEMU" \
+    -M "d22-idevice,kernelcache=$KERNEL,devicetree=$DTB,ramdisk=$RAMDISK,trustcache=$TRUSTCACHE,nvram=$NVRAM,bootargs=serial=3,ram-size=$ram_bytes" \
+    -accel tcg,thread=multi,tb-size=256 \
+    -cpu apple-mistral -smp 6 -m 3G \
+    -S -display none -serial "file:$LOG" -monitor none -no-reboot \
+    >"$WORK/d22-handoff.stdout" 2>&1
+status=$?
+set -e
+
+cat "$WORK/d22-handoff.stdout"
+cat "$LOG" 2>/dev/null || true
+
+if [[ "$status" -ne 124 && "$status" -ne 137 ]]; then
+    echo "D22 handoff smoke exited unexpectedly (status $status)." >&2
+    exit 1
+fi
+if ! grep -Fq "[+] arm_load_macho: done" "$WORK/d22-handoff.stdout"; then
+    echo "D22 XNU loader did not complete the synthetic kernel handoff." >&2
+    exit 1
+fi
+
+echo "ASTERION_D22_SYNTHETIC_KERNEL_HANDOFF_SUCCESS"
