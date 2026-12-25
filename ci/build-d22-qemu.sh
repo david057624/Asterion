@@ -910,6 +910,9 @@ fi
 # Optional direct-kernel boot scanout. The machine still defaults to ramfb=off;
 # no CLCD, DCP, GPU, SpringBoard or host-drawn UI is implemented.
 python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-bootfb.py" "$SOURCE_DIR"
+# Explicit XNU boot Video text-console diagnostic only. Ordinary ramfb=on
+# (Windows preview) and disabled defaults remain unchanged.
+python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-bootfb-text.py" "$SOURCE_DIR"
 echo "Applied opt-in guest-RAM D22 boot framebuffer (off by default)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
 # Install the QTest-only storage transport. A normal guest never sees it.

@@ -319,14 +319,14 @@ jobs:
               assert not r["old_wrong_target_behavior_reproduced"] and not r["failure_pcs"] and r["pass_pcs"]
           PY
 
-      - name: Verify opt-in D22 guest-RAM scanout and disabled defaults (synthetic)
+      - name: Verify opt-in D22 guest-RAM scanout, text handoff and disabled defaults (synthetic)
         run: |
           set -euo pipefail
           logs="$RUNNER_TEMP/d22-handoff/bootfb"
           work="$RUNNER_TEMP/d22-bootfb-work"
           mkdir -p "$logs" "$work"
           retain_bootfb_logs() {
-            for mode in on default off; do
+            for mode in on text default off; do
               for name in qemu.stdout qemu.trace guest-packed.ppm; do
                 if [[ -f "$work/$mode/$name" ]]; then
                   cp "$work/$mode/$name" "$logs/$mode-$name"
@@ -335,7 +335,7 @@ jobs:
             done
           }
           trap retain_bootfb_logs EXIT
-          for mode in default off on; do
+          for mode in default off on text; do
             python3 ci/d22-bootfb-smoke.py \
               "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
               "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
@@ -358,6 +358,15 @@ jobs:
           assert result["native_clcd_verified"] is False and result["width"] == 1125 and result["height"] == 2436
           assert data.startswith(header) and len(data) == len(header) + 1125 * 2436 * 3
           assert hashlib.sha256(data[len(header):]).hexdigest() == expected == result["expected_pixels_sha256"]
+          # New text mode must prove the real Video display flag is zero and
+          # every guest-written RGB byte matches; do not weaken original on.
+          text = json.loads((logs / "text-result.json").read_text())
+          text_data = (work / "text" / "guest-packed.ppm").read_bytes()
+          assert text["mode"] == "text" and text["virtual_boot_video_display_code"] == 0
+          assert text["synthetic_guest_scanout_verified"] is True and text["normal_ios_or_springboard_verified"] is False
+          assert text["native_clcd_verified"] is False and text["width"] == 1125 and text["height"] == 2436
+          assert text["stride"] == 4544 and text_data.startswith(header) and len(text_data) == len(header) + 1125 * 2436 * 3
+          assert hashlib.sha256(text_data[len(header):]).hexdigest() == expected == text["expected_pixels_sha256"]
           PY
 
       - name: Verify opt-in synthetic T8015 storage core and QTest disk transfer

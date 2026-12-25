@@ -53,11 +53,11 @@ class Code:
             self.words[i]|=n if cond is None else n<<5
         return struct.pack(f"<{len(self.words)}I",*self.words)
 
-def fixture():
+def fixture(display=1):
     p=Code()
     # The actual x0 is the handoff physical boot-args pointer. Check every
     # Video field before trusting its dynamic framebuffer base.
-    for off,val in [(48,1),(56,STRIDE),(64,W),(72,H),(80,32)]:
+    for off,val in [(48,display),(56,STRIDE),(64,W),(72,H),(80,32)]:
         p.ldr(2,off); p.eq(2,val)
     p.ldr(1,40)
     p.mov(3,0xffff)
@@ -176,8 +176,10 @@ class QMP:
 def run(qemu,dtb,work,mode="on"):
     work=work.resolve(); work.mkdir(parents=True,exist_ok=True)
     if not (qemu.is_file() and dtb.is_file()): raise ValueError("QEMU and decoded DT required")
-    image,pass_pc=fixture()
-    expected_pc = pass_pc if mode == "on" else pass_pc - 4
+    display = 0 if mode == "text" else 1
+    enabled = mode in ("on", "text")
+    image,pass_pc=fixture(display)
+    expected_pc = pass_pc if enabled else pass_pc - 4
     mode_option = "" if mode == "default" else f",ramfb={mode}"
     (work/"fixture.macho").write_bytes(image)
     (work/"empty-ramdisk").write_bytes(bytes(4096))
@@ -213,7 +215,7 @@ def run(qemu,dtb,work,mode="on"):
             args=save(args_pa,384,"guest-bootargs.bin")
             vbase,pbase,_,top=struct.unpack_from("<4Q",args,8)
             video=struct.unpack_from("<6Q",args,40)
-            if mode != "on":
+            if not enabled:
                 if video!=(0,)*6:
                     raise ValueError(f"{mode} unexpectedly enabled video: {video}")
                 print(json.dumps({"synthetic_bootfb_disabled_verified":True,
@@ -221,7 +223,7 @@ def run(qemu,dtb,work,mode="on"):
                                   "normal_ios_or_springboard_verified":False},indent=2))
                 return
             fb=video[0]&~3
-            if video!=(fb|1,1,STRIDE,W,H,32) or fb%65536 or not (pbase<=fb and fb+FB_ALLOC<=args_pa<top):
+            if video!=(fb|1,display,STRIDE,W,H,32) or fb%65536 or not (pbase<=fb and fb+FB_ALLOC<=args_pa<top):
                 raise ValueError(f"inconsistent guest Video boot args: {video}")
             dtva=struct.unpack_from("<Q",args,96)[0]; dtlen=struct.unpack_from("<I",args,104)[0]
             if not (8<=dtlen<=4*1024*1024): raise ValueError("Invalid guest DT size")
@@ -232,9 +234,12 @@ def run(qemu,dtb,work,mode="on"):
                 raise ValueError("guest ADT /vram/reg does not match boot args")
             q.call("screendump",{"filename":str(work/"guest.ppm")})
             digest=verify_ppm(work/"guest.ppm")
-            print(json.dumps({"synthetic_guest_scanout_verified":True,"native_clcd_verified":False,
+            result={"synthetic_guest_scanout_verified":True,"native_clcd_verified":False,
                 "normal_ios_or_springboard_verified":False,"guest_framebuffer_pa":hex(fb),"width":W,
-                "height":H,"stride":STRIDE,"expected_pixels_sha256":digest,"pass_pc":hex(pass_pc)},indent=2))
+                "height":H,"stride":STRIDE,"expected_pixels_sha256":digest,"pass_pc":hex(pass_pc)}
+            if mode == "text":
+                result.update({"mode":mode,"virtual_boot_video_display_code":display})
+            print(json.dumps(result,indent=2))
         finally:
             if q:
                 try: q.call("quit")
@@ -248,6 +253,6 @@ def run(qemu,dtb,work,mode="on"):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("qemu",type=Path);p.add_argument("devicetree",type=Path);p.add_argument("work",type=Path)
-    p.add_argument("--mode",choices=("on","off","default"),default="on")
+    p.add_argument("--mode",choices=("on","off","default","text"),default="on")
     a=p.parse_args();run(a.qemu,a.devicetree,a.work,a.mode)
 
