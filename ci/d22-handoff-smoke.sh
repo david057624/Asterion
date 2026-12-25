@@ -71,7 +71,7 @@ set -e
 cat "$WORK/d22-handoff.stdout"
 cat "$LOG" 2>/dev/null || true
 
-if [[ "$status" -ne 124 && "$status" -ne 137 && "$status" -ne 139 ]]; then
+if [[ "$status" -ne 124 && "$status" -ne 137 ]]; then
     echo "D22 handoff smoke exited unexpectedly (status $status)." >&2
     exit 1
 fi
@@ -130,7 +130,7 @@ if [[ -n "$REAL_KERNEL" ]]; then
     set -e
     cat "$real_log"
     cat "$WORK/d22-real-kernel-handoff.log" 2>/dev/null || true
-    if [[ "$real_status" -ne 124 && "$real_status" -ne 137 && "$real_status" -ne 139 ]]; then
+    if [[ "$real_status" -ne 124 && "$real_status" -ne 137 ]]; then
         echo "D22 real-kernel loader smoke exited unexpectedly (status $real_status)." >&2
         exit 1
     fi
