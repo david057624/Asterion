@@ -7,6 +7,7 @@ mod firmware;
 mod instances;
 mod updater;
 
+use d22_runtime::ProbeMode;
 use devices::PROFILES;
 use eframe::egui;
 use firmware::{inspect_ipsw, FirmwareInfo};
@@ -257,7 +258,7 @@ impl AsterionApp {
         });
     }
 
-    fn start_instance_boot(&mut self, instance: Instance, bootfb_preview: bool) {
+    fn start_instance_boot(&mut self, instance: Instance, mode: ProbeMode) {
         // The only enabled action is a separately labeled virtual restore
         // diagnostic. Never claim ordinary/signed iOS or a home screen boot.
         if self.booting_instance.is_some() || self.active_probe.is_some() || self.stopping_probe {
@@ -272,7 +273,7 @@ impl AsterionApp {
         let sender = self.sender.clone();
         thread::spawn(move || {
             let id = instance.id.clone();
-            let result = d22_runtime::start(instance, bootfb_preview).map_err(|error| format!("{error:#}"));
+            let result = d22_runtime::start(instance, mode).map_err(|error| format!("{error:#}"));
             let _ = sender.send(WorkerMessage::ProbeStarted(id, result));
         });
     }
@@ -321,7 +322,7 @@ impl AsterionApp {
     }
 
     fn poll_probe_preview(&mut self, ctx: &egui::Context) {
-        let Some(probe) = self.active_probe.as_ref().filter(|probe| probe.bootfb_preview) else {
+        let Some(probe) = self.active_probe.as_ref().filter(|probe| probe.mode.has_preview()) else {
             self.preview_texture = None;
             self.preview_frame_id = None;
             self.preview_detail.clear();
@@ -371,10 +372,14 @@ impl AsterionApp {
         let label = if preparing { "Starting probe…" } else if active { "Diagnostic running" } else { "Run virtual restore probe" };
         if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
             self.selected_instance = Some(instance.id.clone());
-            self.start_instance_boot(instance.clone(), false);
+            self.start_instance_boot(instance.clone(), ProbeMode::Serial);
+        }
+        if allow_stop && ui.add_enabled(enabled, egui::Button::new("Run virtual probe + XNU boot text"))
+            .on_hover_text("View the kernel's own text console. Use the serial probe for milestone logs.").clicked() {
+            self.start_instance_boot(instance.clone(), ProbeMode::BootText);
         }
         if allow_stop && ui.add_enabled(enabled, egui::Button::new("Run virtual probe + boot framebuffer preview")).clicked() {
-            self.start_instance_boot(instance.clone(), true);
+            self.start_instance_boot(instance.clone(), ProbeMode::Framebuffer);
         }
         // Also allow stopping a previously launched diagnostic after GUI
         // restart. The WSL helper authenticates its own PID and instance ID.
@@ -820,15 +825,28 @@ impl AsterionApp {
                     }
                     self.probe_controls(ui, &instance, true);
                 });
-                if self.active_probe.as_ref().is_some_and(|probe| probe.instance_id == instance.id && probe.bootfb_preview) {
+                if let Some(probe) = self.active_probe.as_ref()
+                    .filter(|probe| probe.instance_id == instance.id && probe.mode.has_preview()) {
+                    let text_mode = probe.mode == ProbeMode::BootText;
                     ui.separator();
-                    ui.label(egui::RichText::new("ACTUAL GUEST RAM BOOT FRAMEBUFFER · DIAGNOSTIC ONLY").strong());
+                    ui.label(egui::RichText::new(if text_mode { "XNU BOOT TEXT · RESTORE DIAGNOSTIC" }
+                        else { "ACTUAL GUEST RAM BOOT FRAMEBUFFER · DIAGNOSTIC ONLY" }).strong());
                     ui.label(muted(&self.preview_detail));
                     ui.label(muted("Private Unix-QMP snapshots, no touch or input. This is not a native display/DCP or SpringBoard boot."));
+                    if text_mode {
+                        ui.label(muted("Scroll to read the kernel console. Use the serial probe to record restore milestones."));
+                    }
                     if let Some(texture) = &self.preview_texture {
-                        let width = ui.available_width().min(340.0);
-                        let height = width * d22_runtime::PREVIEW_HEIGHT as f32 / d22_runtime::PREVIEW_WIDTH as f32;
-                        ui.add(egui::Image::new((texture.id(), egui::vec2(width, height))));
+                        if text_mode {
+                            // Preserve legible console glyphs at the guest resolution.
+                            egui::ScrollArea::both().id_salt("d22-boot-text").max_height(520.0).show(ui, |ui| {
+                                ui.add(egui::Image::new((texture.id(), texture.size_vec2())));
+                            });
+                        } else {
+                            let width = ui.available_width().min(340.0);
+                            let height = width * d22_runtime::PREVIEW_HEIGHT as f32 / d22_runtime::PREVIEW_WIDTH as f32;
+                            ui.add(egui::Image::new((texture.id(), egui::vec2(width, height))));
+                        }
                     }
                 }
                 ui.label(muted("Virtual restore probe is experimental, uses a disposable development-only DT, and is not signed boot or normal iOS userspace. Read Windows-D22.txt for manual WSL2 prerequisites. Closing the GUI does not stop an existing probe; use Stop diagnostic."));

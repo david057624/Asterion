@@ -54,6 +54,7 @@ jobs:
               - 'ci/d22-fast-ipi-smoke.py'
               - 'ci/d22-fast-ipi-affinity-smoke.py'
               - 'ci/d22-restore-smoke.sh'
+              - 'ci/d22-restore-text.py'
               - 'tools/d22-restore-range.py'
               - 'tools/d22-restore-report.py'
               - 'tests/test_d22_restore_ci.py'
@@ -576,6 +577,7 @@ jobs:
       - name: Capture genuine restore XNU root and userspace milestones
         env:
           D22_RESTORE_SECONDS: "180"
+          D22_CHECK_BOOT_TEXT: "1"
           # Diagnostic capture only until genuine PID 1 has been observed.
           # Set to 1 when explicitly promoting the restore-userspace gate.
           D22_REQUIRE_RESTORE_USERSPACE: "0"

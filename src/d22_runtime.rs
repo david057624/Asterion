@@ -53,12 +53,25 @@ fn session_value(instance: &Instance) -> Option<serde_json::Value> {
     serde_json::from_slice(&fs::read(instance.root_dir().join("Logs/d22-status.json")).ok()?).ok()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeMode {
+    Serial,
+    Framebuffer,
+    BootText,
+}
+
+impl ProbeMode {
+    pub fn has_preview(self) -> bool {
+        self != Self::Serial
+    }
+}
+
 pub struct ProbeSession {
     pub instance_id: String,
     pub host_log: PathBuf,
     instance: Instance,
     previous_session: Option<String>,
-    pub bootfb_preview: bool,
+    pub mode: ProbeMode,
     child: Child,
 }
 
@@ -70,6 +83,9 @@ impl ProbeSession {
     /// Ignore a previous diagnostic's state file until this session emits its
     /// own unique session ID. No state in this API means userspace has booted.
     pub fn restore_evidence(&self) -> Option<&'static str> {
+        if self.mode == ProbeMode::BootText {
+            return Some("XNU video console selected, serial milestones unavailable");
+        }
         let state = session_value(&self.instance)?;
         if self.previous_session.as_deref() == state["session"].as_str() { return None; }
         let name = state["log"].as_str()?;
@@ -89,12 +105,14 @@ impl ProbeSession {
     /// Read only the captured frame referenced by this session's atomically
     /// published metadata. Never read from a monitor socket or accept input.
     pub fn preview_update(&self, known_frame: Option<u64>) -> Result<Option<PreviewUpdate>> {
-        if !self.bootfb_preview { return Ok(None); }
+        if !self.mode.has_preview() { return Ok(None); }
         let waiting = || PreviewUpdate { detail: "Waiting for actual guest boot framebuffer pixels".into(), live: false, frame: None };
         let Some(session) = session_value(&self.instance) else { return Ok(Some(waiting())); };
         let Some(id) = session["session"].as_str() else { return Ok(Some(waiting())); };
         if self.previous_session.as_deref() == Some(id) { return Ok(Some(waiting())); }
-        anyhow::ensure!(safe_session_id(id) && session["bootfb_preview"] == true, "Invalid boot framebuffer session metadata");
+        anyhow::ensure!(safe_session_id(id) && session["bootfb_preview"] == true &&
+            session["boot_text_preview"].as_bool() == Some(self.mode == ProbeMode::BootText),
+            "Boot framebuffer session does not match the requested console");
         let metadata_name = format!("{id}-bootfb.json");
         anyhow::ensure!(session["preview_metadata"].as_str() == Some(metadata_name.as_str()), "Preview metadata does not belong to this session");
         let logs = self.instance.root_dir().join("Logs");
@@ -179,14 +197,18 @@ fn classify_restore_log(log: &str) -> Option<&'static str> {
     else { None }
 }
 
-fn probe_args(distro: &str, launcher: &str, action: &str, instance: &str, virtual_probe: bool, bootfb_preview: bool) -> Vec<String> {
+// Only an explicit virtual restore run has a console mode. Stop takes no flags.
+fn probe_args(distro: &str, launcher: &str, instance: &str, mode: Option<ProbeMode>) -> Vec<String> {
+    let action = if mode.is_some() { "run" } else { "stop" };
     let mut args: Vec<String> = ["--distribution", distro, "--exec", "python3", launcher, action, instance]
         .into_iter().map(str::to_owned).collect();
-    if virtual_probe {
+    if let Some(mode) = mode {
         args.push("--virtual-driver-probe".to_owned());
-    }
-    if bootfb_preview {
-        args.push("--boot-framebuffer-preview".to_owned());
+        match mode {
+            ProbeMode::Serial => {}
+            ProbeMode::Framebuffer => args.push("--boot-framebuffer-preview".to_owned()),
+            ProbeMode::BootText => args.push("--boot-text-preview".to_owned()),
+        }
     }
     args
 }
@@ -253,7 +275,7 @@ fn launcher_paths(instance: &Instance, launching: bool) -> Result<(String, Strin
     Ok((distro, launcher, instance_path))
 }
 
-pub fn start(instance: Instance, bootfb_preview: bool) -> Result<ProbeSession> {
+pub fn start(instance: Instance, mode: ProbeMode) -> Result<ProbeSession> {
     #[cfg(windows)]
     {
         let logs = instance.root_dir().join("Logs");
@@ -272,16 +294,16 @@ pub fn start(instance: Instance, bootfb_preview: bool) -> Result<ProbeSession> {
         let previous_session = session_value(&instance).and_then(|v| v["session"].as_str().map(str::to_owned));
         // This UI action is explicitly labeled virtual restore diagnostic.
         // There is no ordinary/signed iOS boot mode enabled by this patch.
-        let child = wsl_command()?.args(probe_args(&distro, &launcher, "run", &instance_path, true, bootfb_preview))
+        let child = wsl_command()?.args(probe_args(&distro, &launcher, &instance_path, Some(mode)))
             .stdin(Stdio::null()).stdout(Stdio::from(log)).stderr(Stdio::from(err)).spawn()
             .context("Could not launch the D22 WSL2 diagnostic")?;
         Ok(ProbeSession {
-            instance_id: instance.id.clone(), host_log, instance, previous_session, bootfb_preview, child,
+            instance_id: instance.id.clone(), host_log, instance, previous_session, mode, child,
         })
     }
     #[cfg(not(windows))]
     {
-        let _ = (instance, bootfb_preview);
+        let _ = (instance, mode);
         anyhow::bail!("The GUI diagnostic launcher requires Windows 11 WSL2. Use qemu/run-d22.sh for development on Linux.")
     }
 }
@@ -290,7 +312,7 @@ pub fn stop(instance: &Instance) -> Result<String> {
     #[cfg(windows)]
     {
         let (distro, launcher, instance_path) = launcher_paths(instance, false)?;
-        let output = wsl_command()?.args(probe_args(&distro, &launcher, "stop", &instance_path, false, false))
+        let output = wsl_command()?.args(probe_args(&distro, &launcher, &instance_path, None))
             .output().context("Could not request that the owned WSL diagnostic stop")?;
         anyhow::ensure!(output.status.success(), "Stop request failed: {}", wsl_error_text(if output.stderr.is_empty() { &output.stdout } else { &output.stderr }));
         Ok(wsl_error_text(&output.stdout))
@@ -359,14 +381,20 @@ mod tests {
     fn windows_launch_keeps_paths_as_separate_arguments_without_shell() {
         let launcher = "/mnt/c/Program Files/Asterion/Runtime/d22/qemu/d22-wsl-probe.py";
         let instance = "/mnt/c/Users/Example User & test/AppData/Local/Asterion/Instances/iPhone10-3-20F66-123";
-        let args = probe_args("Ubuntu-22.04", launcher, "run", instance, true, false);
+        let args = probe_args("Ubuntu-22.04", launcher, instance, Some(ProbeMode::Serial));
         assert_eq!(args.iter().map(String::as_str).collect::<Vec<_>>(), vec!["--distribution", "Ubuntu-22.04", "--exec", "python3", launcher,
                               "run", instance, "--virtual-driver-probe"]);
         assert!(!args.iter().any(|a| a == "bash" || a == "-c"));
-        let preview = probe_args("Ubuntu-22.04", launcher, "run", instance, true, true);
+        let preview = probe_args("Ubuntu-22.04", launcher, instance, Some(ProbeMode::Framebuffer));
         assert_eq!(preview.last().map(String::as_str), Some("--boot-framebuffer-preview"));
         assert!(!args.iter().any(|a| a == "--boot-framebuffer-preview"));
-        let stop = probe_args("Ubuntu-22.04", launcher, "stop", instance, false, false);
+        let text = probe_args("Ubuntu-22.04", launcher, instance, Some(ProbeMode::BootText));
+        assert_eq!(&text[..args.len()], args.as_slice());
+        assert_eq!(text.len(), args.len() + 1);
+        assert_eq!(text.last().map(String::as_str), Some("--boot-text-preview"));
+        assert!(!ProbeMode::Serial.has_preview());
+        assert!(ProbeMode::BootText.has_preview() && ProbeMode::Framebuffer.has_preview());
+        let stop = probe_args("Ubuntu-22.04", launcher, instance, None);
         assert_eq!(stop[5..].iter().map(String::as_str).collect::<Vec<_>>(), vec!["stop", instance]);
     }
 }

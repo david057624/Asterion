@@ -35,7 +35,13 @@ Use `bash qemu/run-d22.sh --help` for the input list.
 
 The runner selects six vCPUs, 3 GiB RAM by default, multi-threaded TCG, and a 2 GiB translation-block cache. RAM size suffixes are converted to bytes before being passed to the D22 machine's custom `ram-size` property; the upstream setter uses `strtoull` and does not understand suffixes itself.
 
-This is a direct XNU kernel hand-off. It does not emulate the immutable BootROM, a complete iBoot chain, USB DFU, SEP, or checkm8. The D22 display/DCP callback is still an empty stub, so the runner is serial-console-only. It cannot produce a guest screen or demonstrate 15–30 FPS. A real frame-rate target requires implementing and validating the A11 display controller/DCP path and guest-visible scanout first.
+This is a direct XNU kernel hand-off. It does not emulate the immutable BootROM, a complete iBoot chain, USB DFU, SEP or the native display controller. The default console uses serial output.
+
+## Windows boot text
+
+In the Windows diagnostic installer, select **Run virtual probe + XNU boot text** in the instance details. The WSL launcher pairs `ramfb=text` with `rd=md0 -v` so XNU draws into boot video memory. The scrollable view displays QEMU's actual 1125 × 2436 guest framebuffer. Use the ordinary serial probe for root and PID 1 milestone logs. The graphics preview keeps `ramfb=on` and can remain black.
+
+For a prepared WSL instance, the equivalent launcher options are `run INSTANCE --virtual-driver-probe --boot-text-preview`. The launcher owns and removes the private Unix QMP socket. With `D22_CHECK_BOOT_TEXT=1`, the restore smoke test starts a second guest after the serial test and compares the first two lines of rendered pixels with the verified 20F66 banner. The check discards the screenshots and makes no claim about native display drivers or SpringBoard.
 
 The six CPU profiles currently use the Cortex-A57 TCG execution backend with Apple identity overlays. Multi-threaded TCG is a host performance setting, not cycle-accurate A11 emulation. Actual guest performance must be measured after a successful kernel boot.
 

@@ -93,3 +93,11 @@ if [[ "${D22_REQUIRE_RESTORE_USERSPACE:-0}" == 1 ]]; then gate+=(--require-users
 python3 -B "$REPORT_TOOL" --serial "$LOG/restore.serial" \
     --host-log "$LOG/restore.stdout" --status "$status" \
     --output "$LOG/restore-milestones.json" "${gate[@]}"
+
+# The video console redirects output away from serial. Use a fresh guest
+# with the same verified restore inputs, leaving the serial evidence intact.
+if [[ "${D22_CHECK_BOOT_TEXT:-0}" == 1 ]]; then
+    D22_QEMU="$QEMU" D22_KERNELCACHE="$KERNEL" D22_DEVICETREE="$scratch/dev.dtb" \
+    D22_RAMDISK="$PREPARED/restore-ramdisk.raw" D22_TRUSTCACHE="$PREPARED/restore-trustcache.raw" \
+    D22_NVRAM="$scratch/nvram-proxy" python3 -B "$REPO/ci/d22-restore-text.py"
+fi

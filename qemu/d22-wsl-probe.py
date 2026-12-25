@@ -264,7 +264,10 @@ def prepare(instance: Path, work: Path, root: Path, python: Path, virtual: bool,
     }
 
 
-def run(instance: Path, *, virtual: bool, bootfb_preview: bool = False) -> int:
+def run(instance: Path, *, virtual: bool, bootfb_preview: bool = False,
+        boot_text_preview: bool = False) -> int:
+    require(not (bootfb_preview and boot_text_preview), "Select only one preview mode")
+    bootfb_preview = bootfb_preview or boot_text_preview
     require(not bootfb_preview or virtual, "Boot framebuffer preview requires explicit virtual restore diagnostic mode")
     config = instance_config(instance)
     logs = instance / "Logs"
@@ -275,7 +278,8 @@ def run(instance: Path, *, virtual: bool, bootfb_preview: bool = False) -> int:
     session = {"session": prefix, "pid": os.getpid(), "start": process_start(os.getpid()),
                "instance": str(instance), "launcher": str(Path(__file__).resolve()),
                "log": log_path.name, "virtual_driver_probe": virtual, "verified_normal_ios": False,
-               "product_type": config["product_type"], "bootfb_preview": bootfb_preview}
+               "product_type": config["product_type"], "bootfb_preview": bootfb_preview,
+               "boot_text_preview": boot_text_preview}
     if bootfb_preview:
         session["preview_metadata"] = prefix + "-bootfb.json"
     def stage(name: str, detail: str) -> None:
@@ -318,7 +322,12 @@ def run(instance: Path, *, virtual: bool, bootfb_preview: bool = False) -> int:
                         # owned mode-0700 native /tmp directory, never DrvFS.
                         with tempfile.TemporaryDirectory(prefix="asterion-qmp-", dir="/tmp") as private:
                             socket_path = Path(private) / "qmp.sock"
-                            env.update(D22_BOOTFB_PREVIEW="1", D22_QMP_SOCKET=str(socket_path))
+                            env.update(D22_BOOTFB_PREVIEW="text" if boot_text_preview else "1",
+                                       D22_QMP_SOCKET=str(socket_path))
+                            if boot_text_preview:
+                                # Let XNU send its own verbose console to boot Video.
+                                # The serial diagnostic remains independently selectable.
+                                env["D22_BOOTARGS"] = "rd=md0 -v"
                             observer = FramePreview(socket_path, logs, prefix)
                             observer.start()
                             try:
@@ -381,11 +390,15 @@ def main() -> int:
     parser.add_argument("instance", nargs="?", type=Path)
     parser.add_argument("--virtual-driver-probe", action="store_true",
                         help="Disposable unsigned virtual DT context; not signed boot or an installed iOS system")
-    parser.add_argument("--boot-framebuffer-preview", action="store_true",
-                        help="Explicit private-QMP actual guest RAM boot-console snapshots; not native display, input or normal iOS")
+    previews = parser.add_mutually_exclusive_group()
+    previews.add_argument("--boot-framebuffer-preview", action="store_true",
+                          help="Private-QMP boot framebuffer snapshots with serial console")
+    previews.add_argument("--boot-text-preview", action="store_true",
+                          help="Route XNU verbose text to the guest framebuffer. Serial milestone logs will be unavailable.")
     args = parser.parse_args()
     try:
-        require(args.command == "run" or not args.boot_framebuffer_preview, "Boot framebuffer preview is only a run mode")
+        require(args.command == "run" or not (args.boot_framebuffer_preview or args.boot_text_preview),
+                "Boot framebuffer preview is only a run mode")
         if args.command == "package-check":
             runtime_files(RUNTIME_ROOT)
             print("D22 runtime package integrity verified (no host check or guest boot attempted)")
@@ -398,7 +411,8 @@ def main() -> int:
         require(args.instance is not None, "Instance directory required")
         instance = args.instance.resolve(strict=True)
         if args.command == "run":
-            return run(instance, virtual=args.virtual_driver_probe, bootfb_preview=args.boot_framebuffer_preview)
+            return run(instance, virtual=args.virtual_driver_probe, bootfb_preview=args.boot_framebuffer_preview,
+                       boot_text_preview=args.boot_text_preview)
         if args.command == "stop":
             return stop(instance)
         instance_config(instance)

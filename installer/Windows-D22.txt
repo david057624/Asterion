@@ -68,6 +68,13 @@ Future normal home-screen path (not implemented by this launcher):
   serial-only and the boot framebuffer separately opt-in; never replace the guest screen with a host-drawn imitation.
 
 The ordinary Run virtual restore probe remains serial-only with ramfb off.
+Choose Run virtual probe + XNU boot text in the instance details to see
+the kernel draw its verbose messages on the emulated 1125 x 2436 boot
+framebuffer. Scroll inside the preview to read the full console. This
+mode sends the kernel console to video, so use the ordinary restore
+probe in a separate run if you need serial boot milestones. The text
+can pause while drivers start. It does not confirm a home-screen boot.
+
 A separate Run virtual probe + boot framebuffer preview action explicitly
 requests QEMU's actual guest RAM boot-console scanout. It uses a private,
 per-run Linux Unix QMP endpoint (no TCP/VNC listener or input) and reads

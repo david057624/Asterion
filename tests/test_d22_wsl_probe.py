@@ -304,12 +304,12 @@ class RunnerMemoryTests(unittest.TestCase):
                         D22_DEVICETREE=str(root / "dt"), D22_RAMDISK=str(root / "ramdisk"),
                         D22_TRUSTCACHE=str(root / "trustcache"), D22_NVRAM=str(root / "nvram"))
 
-    def run_helper(self, ram, preview_socket=None):
+    def run_helper(self, ram, preview_socket=None, preview_mode="1"):
         env = self.env.copy()
         if ram is not None:
             env["D22_RAM_SIZE"] = ram
         if preview_socket is not None:
-            env.update(D22_BOOTFB_PREVIEW="1", D22_QMP_SOCKET=str(preview_socket))
+            env.update(D22_BOOTFB_PREVIEW=preview_mode, D22_QMP_SOCKET=str(preview_socket))
         result = subprocess.run(["bash", str(ROOT / "qemu/run-d22.sh")], cwd=ROOT,
                                 env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -334,6 +334,22 @@ class RunnerMemoryTests(unittest.TestCase):
             self.assertIn("ram-size=1073741824", machine)
             self.assertIn("ramfb=on", machine)
             self.assertEqual(args[args.index("-qmp") + 1], f"unix:{endpoint},server=on,wait=off")
+
+    def test_text_console_uses_guest_video_and_rejects_serial_redirection(self):
+        with tempfile.TemporaryDirectory(prefix="asterion-qmp-", dir="/tmp") as tmp:
+            endpoint = Path(tmp) / "qmp.sock"
+            self.env["D22_BOOTARGS"] = "rd=md0 -v"
+            args = self.run_helper("3G", endpoint, "text")
+            machine = args[args.index("-M") + 1].split(",")
+            self.assertIn("ramfb=text", machine)
+            self.assertIn("bootargs=rd=md0 -v", machine)
+            self.assertEqual(args[args.index("-qmp") + 1], f"unix:{endpoint},server=on,wait=off")
+            self.env.update(D22_BOOTARGS="rd=md0 serial=3 -v", D22_BOOTFB_PREVIEW="text",
+                            D22_QMP_SOCKET=str(endpoint))
+            result = subprocess.run(["bash", "qemu/run-d22.sh"], cwd=ROOT, env=self.env,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Omit serial=", result.stderr)
 
 
 class ProcessAndFailureTests(unittest.TestCase):
@@ -390,6 +406,38 @@ class ProcessAndFailureTests(unittest.TestCase):
     def test_preview_not_available_outside_explicit_virtual_probe(self):
         with self.assertRaisesRegex(probe.ProbeError, "requires explicit virtual"):
             probe.run(Path("/not-a-real-instance"),virtual=False,bootfb_preview=True)
+        with self.assertRaisesRegex(probe.ProbeError, "requires explicit virtual"):
+            probe.run(Path("/not-a-real-instance"), virtual=False, boot_text_preview=True)
+        with self.assertRaisesRegex(probe.ProbeError, "only one preview"):
+            probe.run(Path("/not-a-real-instance"), virtual=True, bootfb_preview=True, boot_text_preview=True)
+
+    def test_text_preview_selects_video_console_and_closes_private_endpoint(self):
+        for text in (False, True):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                instance = fixture_instance(root)
+                preview = mock.Mock()
+                serial = "serial=3 rd=md0 -v"
+                with mock.patch.object(probe, "cache_base", return_value=root / "cache"), \
+                     mock.patch.object(probe, "check_host"), \
+                     mock.patch.object(probe, "runtime_files", return_value=({}, root / "wheel")), \
+                     mock.patch.object(probe, "install_runtime", return_value=(root / "qemu", root / "python")), \
+                     mock.patch.object(probe, "prepare", return_value={"D22_BOOTARGS": serial}), \
+                     mock.patch.dict(sys.modules, {"d22_bootfb_preview": preview}), \
+                     mock.patch.object(probe, "run_process", return_value=0) as child:
+                    self.assertEqual(probe.run(instance, virtual=True, bootfb_preview=not text,
+                                               boot_text_preview=text), 0)
+                env = child.call_args.kwargs["env"]
+                self.assertEqual(env["D22_BOOTFB_PREVIEW"], "text" if text else "1")
+                self.assertEqual(env["D22_BOOTARGS"], "rd=md0 -v" if text else serial)
+                state = json.loads((instance / "Logs/d22-status.json").read_text())
+                self.assertTrue(state["bootfb_preview"])
+                self.assertEqual(state["boot_text_preview"], text)
+                self.assertFalse(state["verified_normal_ios"])
+                endpoint = Path(env["D22_QMP_SOCKET"])
+                preview.FramePreview.assert_called_once_with(endpoint, instance / "Logs", state["session"])
+                preview.FramePreview.return_value.close.assert_called_once()
+                self.assertFalse(endpoint.parent.exists())
 
     def test_stale_pid_record_without_lock_never_signals(self):
         with tempfile.TemporaryDirectory() as tmp:

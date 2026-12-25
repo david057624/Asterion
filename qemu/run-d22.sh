@@ -21,7 +21,8 @@ Optional:
   D22_RAM_SIZE     RAM size, e.g. 3G (default: 3G)
   D22_BOOTARGS     XNU boot arguments
   D22_TB_SIZE      TCG translation cache in MiB (64–2048, default: 2048)
-  D22_BOOTFB_PREVIEW  1 for explicit private Unix-QMP boot framebuffer preview; default 0
+  D22_BOOTFB_PREVIEW  0 off (default), 1 graphics, text for XNU's own video console
+                      For text use D22_BOOTARGS='rd=md0 -v' without serial redirection.
   D22_QMP_SOCKET      Asterion-owned /tmp/asterion-qmp-*/qmp.sock (only preview mode)
 
 Run from the repository root. This is direct-kernel bring-up only.
@@ -74,13 +75,18 @@ done
 # per-run directories in Linux /tmp and removes them when the probe ends.
 QMP_ARGS=()
 RAMFB_PROP=""
-if [[ "$BOOTFB_PREVIEW" == "1" ]]; then
+if [[ "$BOOTFB_PREVIEW" == "1" || "$BOOTFB_PREVIEW" == "text" ]]; then
     [[ "$QMP_SOCKET" =~ ^/tmp/asterion-qmp-[A-Za-z0-9_-]+/qmp\.sock$ && "${#QMP_SOCKET}" -lt 100 ]] || fail "Invalid private QMP socket path."
     socket_parent="${QMP_SOCKET%/*}"
     [[ -d "$socket_parent" && ! -L "$socket_parent" && ! -e "$QMP_SOCKET" && ! -L "$QMP_SOCKET" ]] || fail "Private QMP socket directory is missing or already used."
     [[ "$(stat -c '%a:%u' "$socket_parent")" == "700:$(id -u)" ]] || fail "QMP directory must be owned by this user with mode 0700."
     QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
     RAMFB_PROP=",ramfb=on"
+    if [[ "$BOOTFB_PREVIEW" == "text" ]]; then
+        # XNU serial output takes the console away from the video surface.
+        [[ ! "$BOOTARGS" =~ (^|[[:space:]])serial= ]] || fail "Omit serial= in boot text mode."
+        RAMFB_PROP=",ramfb=text"
+    fi
 elif [[ "$BOOTFB_PREVIEW" != "0" || -n "$QMP_SOCKET" ]]; then
     fail "QMP boot framebuffer preview must be explicitly enabled."
 fi
@@ -95,7 +101,9 @@ python3 tools/d22-macho-inspect.py "$KERNELCACHE" --check-d22-loader >/dev/null
 printf 'D22 machine: iPhone X / T8015 direct-kernel bring-up\n'
 printf 'CPU topology: 4 Mistral + 2 Monsoon (A57 TCG execution backend)\n'
 printf 'RAM: %s bytes; TCG: multi-threaded; translation cache: %s MiB\n' "$RAM_BYTES" "$TB_SIZE"
-if [[ "$BOOTFB_PREVIEW" == "1" ]]; then
+if [[ "$BOOTFB_PREVIEW" == "text" ]]; then
+    printf 'Display: XNU video console via private QMP. Use the serial probe for milestone logs.\n'
+elif [[ "$BOOTFB_PREVIEW" == "1" ]]; then
     printf 'Display: private-QMP actual guest RAM boot framebuffer preview, not native DCP or normal iOS.\n'
 else
     printf 'Display: disabled in this bring-up runner; the D22 display/DCP model is not implemented.\n'
