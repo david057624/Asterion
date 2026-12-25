@@ -74,7 +74,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires D22_QEMU and a local iPhone10,3 20F66 instance"]
+    #[ignore = "requires D22_QEMU and a local iPhone10,3 20F66 instance, replaces test logs"]
     fn local_entry() -> Result<()> {
         let instance = crate::instances::load_instances()?
             .into_iter()

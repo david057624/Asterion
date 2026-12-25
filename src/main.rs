@@ -555,7 +555,7 @@ impl AsterionApp {
                             && release.version == "16.5"
                             && release.build == "20F66";
                         ui.label(if boot_supported {
-                            egui::RichText::new("Supported by the current D22 boot profile.")
+                            egui::RichText::new("Eligible for the D22 kernel entry test.")
                                 .color(egui::Color32::from_rgb(150, 195, 165))
                         } else {
                             egui::RichText::new("Not currently supported by Asterion's integrated boot profile.")
@@ -794,7 +794,7 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Wr
             ui.heading("Virtual instance compatibility");
             status_pill(ui, "NOT AVAILABLE FOR D22 GUEST", true);
             ui.add_space(5.0);
-            ui.label("The D22/T8015 machine is a partial Apple-hardware model. A genuine iOS kernel has not booted; BootROM, SEP, USB/DFU and several required platform devices remain incomplete.");
+            ui.label("D22 runs the iOS 16.5 kernel up to Image4 validation. BootROM, SEP, USB/DFU and several platform devices remain incomplete.");
             ui.label("Because of that, physical-device jailbreaks such as palera1n or Dopamine cannot be installed into this virtual machine as though it were a real iPhone. TrollStore and Apple-ID signing workflows are not integrated into this guest either.");
             ui.add_space(8.0);
             ui.add_enabled(false, egui::Button::new("Install signing tool  ·  unavailable for this guest"));
