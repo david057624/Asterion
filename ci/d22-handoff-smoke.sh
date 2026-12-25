@@ -85,6 +85,30 @@ if [[ "$status" -eq 139 ]]; then
 fi
 echo "ASTERION_D22_SYNTHETIC_KERNEL_HANDOFF_MARKER_SEEN"
 
+# Capture a symbolized backtrace for the post-loader crash. This is diagnostic
+# only: the current smoke does not claim that the guest XNU entrypoint ran.
+if command -v gdb >/dev/null 2>&1; then
+    set +e
+    timeout --signal=TERM --kill-after=3s 25s gdb -q -batch \
+        -ex "set pagination off" \
+        -ex "set confirm off" \
+        -ex run \
+        -ex "thread apply all bt full" \
+        --args "$QEMU" \
+        -M "d22-idevice,kernelcache=$KERNEL,devicetree=$DTB,ramdisk=$RAMDISK,trustcache=$TRUSTCACHE,nvram=$NVRAM,bootargs=serial=3,ram-size=$ram_bytes" \
+        -accel tcg,thread=multi,tb-size=256 \
+        -cpu apple-mistral -smp 6 -m 3G \
+        -S -display none -serial none -monitor none -no-reboot \
+        >"$WORK/d22-post-loader-gdb.txt" 2>&1
+    gdb_status=$?
+    set -e
+    cat "$WORK/d22-post-loader-gdb.txt"
+    if ! grep -Eq "Program received signal SIGSEGV|exited with code|exited normally" "$WORK/d22-post-loader-gdb.txt"; then
+        echo "GDB did not capture a conclusive post-loader termination." >&2
+    fi
+    echo "ASTERION_D22_GDB_DIAGNOSTICS_CAPTURED (gdb exit $gdb_status)"
+fi
+
 # If CI supplied the real, decompressed ARM64 kernelcache, exercise the same
 # loader with it. Ancillary images remain synthetic because this test isolates
 # the kernelcache mapping/entrypoint handoff; it does not claim an iOS boot.
