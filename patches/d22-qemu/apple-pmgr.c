@@ -44,6 +44,7 @@ struct ApplePMGRState {
     bool *power_state_register;
     uint64_t size;
     unsigned register_count;
+    bool auxiliary;
 };
 
 static uint32_t apple_pmgr_read_reg(ApplePMGRState *s, hwaddr offset)
@@ -80,6 +81,11 @@ static uint64_t apple_pmgr_read(void *opaque, hwaddr offset, unsigned size)
 {
     ApplePMGRState *s = APPLE_T8015_PMGR(opaque);
 
+    if (size == 8 && s->auxiliary && !(offset & 7) &&
+        offset <= s->size && s->size - offset >= 8) {
+        return apple_pmgr_read_reg(s, offset) |
+               ((uint64_t)apple_pmgr_read_reg(s, offset + 4) << 32);
+    }
     if (size != 4 || (offset & 3) || offset >= s->size) {
         return 0;
     }
@@ -93,6 +99,12 @@ static void apple_pmgr_write(void *opaque, hwaddr offset,
     unsigned index;
     uint32_t value = value64;
 
+    if (size == 8 && s->auxiliary && !(offset & 7) &&
+        offset <= s->size && s->size - offset >= 8) {
+        s->registers[offset >> 2] = (uint32_t)value64;
+        s->registers[(offset >> 2) + 1] = (uint32_t)(value64 >> 32);
+        return;
+    }
     if (size != 4 || (offset & 3) || offset >= s->size) {
         return;
     }
@@ -106,13 +118,34 @@ static void apple_pmgr_write(void *opaque, hwaddr offset,
     }
 }
 
+/*
+ * Power-state registers retain their 32-bit interface. Genuine T8015
+ * XNU uses a 64-bit load from auxiliary address 0x208e70048; rejecting
+ * that width causes a synchronous external abort even with a mapped
+ * aperture. Keep both access widths coherent in auxiliary regions.
+ */
+static bool apple_pmgr_accepts(void *opaque, hwaddr offset, unsigned size,
+                               bool is_write, MemTxAttrs attrs)
+{
+    ApplePMGRState *s = APPLE_T8015_PMGR(opaque);
+
+    (void)is_write;
+    (void)attrs;
+    return (size == 4 || (s->auxiliary && size == 8)) &&
+           !(offset & (size - 1)) && offset <= s->size &&
+           size <= s->size - offset;
+}
+
 static const MemoryRegionOps apple_pmgr_ops = {
     .read = apple_pmgr_read,
     .write = apple_pmgr_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
     .valid.min_access_size = 4,
-    .valid.max_access_size = 4,
+    .valid.max_access_size = 8,
     .valid.unaligned = false,
+    .valid.accepts = apple_pmgr_accepts,
+    .impl.min_access_size = 4,
+    .impl.max_access_size = 8,
 };
 
 static void apple_pmgr_reset(DeviceState *dev)
@@ -272,6 +305,7 @@ static DeviceState *apple_pmgr_create_region(hwaddr soc_base, XNUDTNode *node,
     s = APPLE_T8015_PMGR(dev);
     s->size = size;
     s->register_count = size / sizeof(uint32_t);
+    s->auxiliary = auxiliary;
     s->registers = g_new0(uint32_t, s->register_count);
     s->power_state_register = g_new0(bool, s->register_count);
     memory_region_set_size(&s->iomem, size);

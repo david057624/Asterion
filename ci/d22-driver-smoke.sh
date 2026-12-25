@@ -58,6 +58,20 @@ def test_bridge(address):
 test_bridge(0x21c000000)  # bridge 0, reg tuple 19
 test_bridge(0x226000000)  # bridge 12, reg tuple 31
 test_bridge(0x208e70048) # exact guest-physical address from real XNU fault; auxiliary tuple 6
+
+# Real XNU uses a 64-bit register-offset LDR here (0xf8734900).
+# Test a distinct high word and coherent 32-bit aliases before reset.
+emit(0xd2800b43, 0xf2c014a3, 0xf9000023, 0xf9400022,
+     0xeb03005f)  # movz x3,#0x5a; movk x3,#0xa5,lsl #32; str/ldr x; cmp
+branches.append(len(code))
+emit(0x54000001)
+emit(0xb9400022)
+assert_equal(0x5a)
+emit(0xb9400422)
+assert_equal(0xa5)
+emit(0xf900003f, 0xf9400022, 0xf100005f)
+branches.append(len(code))
+emit(0x54000001)
 emit(0x14000001)        # branch to a distinct success block
 passed = len(code)
 emit(0xd503207f)        # success: WFI
@@ -101,6 +115,7 @@ fi
 echo "ASTERION_D22_PMGR_TWO_WINDOWS_TESTED"
 echo "ASTERION_D22_PMGR_BRIDGE_MMIO_TESTED"
 echo "ASTERION_D22_PMGR_AUX_MMIO_TESTED"
+echo "ASTERION_D22_PMGR_AUX_64BIT_TESTED"
 
 DEV_DTB="$WORK/d22-virtual-nonce.dtb"
 python3 "$REPO/tools/d22-virtual-boot-context.py" "$DTB" --output "$DEV_DTB" --virtual-bridges --virtual-fixed-opp
