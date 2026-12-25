@@ -159,3 +159,46 @@ jobs:
           path: boot-logs/
           if-no-files-found: warn
           retention-days: 7
+
+  d22-handoff-smoke:
+    name: Exercise D22 loader with the real iPhone X device tree
+    needs: [detect-changes, d22-qemu-baseline, qemu-ios-16-5]
+    if: >-
+      always() &&
+      needs.detect-changes.result == 'success' &&
+      needs.d22-qemu-baseline.result == 'success' &&
+      needs.qemu-ios-16-5.result == 'success'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out Asterion
+        uses: actions/checkout@v4
+
+      - name: Download D22 QEMU and decoded iPhone X device tree
+        uses: actions/download-artifact@v4
+        with:
+          name: asterion-d22-qemu-build
+          path: d22-artifact
+
+      - name: Download decoded iPhone X device tree
+        uses: actions/download-artifact@v4
+        with:
+          name: asterion-ios-16.5-qemu-boot
+          path: ios-artifact
+
+      - name: Exercise the D22 XNU loader and firmware handoff
+        run: |
+          bash -n ci/d22-handoff-smoke.sh
+          bash ci/d22-handoff-smoke.sh \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/ios-artifact/device-tree.d22ap.bin" \
+            "$RUNNER_TEMP/d22-handoff"
+
+      - name: Upload D22 handoff diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: asterion-d22-handoff-smoke
+          path: ${{ runner.temp }}/d22-handoff/
+          if-no-files-found: warn
+          retention-days: 14
