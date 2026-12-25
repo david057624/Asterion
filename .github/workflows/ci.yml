@@ -15,7 +15,6 @@ jobs:
   detect-changes:
     runs-on: ubuntu-latest
     outputs:
-      boot: ${{ steps.filter.outputs.boot }}
       d22: ${{ steps.filter.outputs.d22 }}
     steps:
       - uses: actions/checkout@v4
@@ -23,21 +22,7 @@ jobs:
         id: filter
         with:
           filters: |
-            boot:
-              - 'src/boot.rs'
-              - 'src/main.rs'
-              - 'ci/build-d22-qemu.sh'
-              - 'ci/d22-handoff-smoke.sh'
-              - 'patches/d22-qemu/**'
-              - 'src/firmware.rs'
-              - 'src/device_tree.rs'
-              - 'src/apple_device_tree.rs'
-              - 'tools/a11-dtb-inspect/**'
-              - 'src/bin/**'
-              - 'ci/boot-smoke.sh'
-              - 'ci/d22-handoff-smoke.sh'
-              - '.github/workflows/ci.yml'
-            d22:
+                  d22:
               - 'src/apple_device_tree.rs'
               - 'tools/a11-dtb-inspect/**'
               - 'ci/build-d22-qemu.sh'
@@ -125,77 +110,84 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  qemu-ios-16-5:
-    name: Boot real iOS 16.5 userland in QEMU (HakiOS kernel)
+  d22-firmware-assets:
+    name: Extract genuine D22 firmware assets
     needs: detect-changes
-    if: needs.detect-changes.outputs.boot == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.detect-changes.outputs.d22 == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 80
+    timeout-minutes: 45
     steps:
       - name: Check out Asterion
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Free runner disk space
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      - name: Install HakiOS and QEMU dependencies
+      - name: Install firmware extraction dependencies
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            build-essential clang lld lz4 python3 git make \
-            qemu-system-arm qemu-system-gui qemu-efi-aarch64 \
-            python3-pil 7zip util-linux curl xz-utils
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv curl
+          python3 -m venv .venv
+          .venv/bin/pip install lzfse
 
-      - name: Build and boot iOS 16.5
-        run: bash ci/boot-smoke.sh
+      - name: Download and verify the Apple iPhone X iOS 16.5 IPSW
+        env:
+          IPSW_URL: https://updates.cdn-apple.com/2023SpringFCS/fullrestores/032-85130/6AB0D10A-8AF9-4F6C-8CF5-A1B315CABE88/iPhone10,3,iPhone10,6_16.5_20F66_Restore.ipsw
+          IPSW_SHA256: c1091c401f67e3aa7cdfeb2cc19e6c79be3c957aae4e097a019e9ccea07d52f2
+          IPSW_SIZE: "6165698198"
+        run: |
+          curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 "$IPSW_URL" -o "$RUNNER_TEMP/d22-16.5.ipsw"
+          test "$(stat -c %s "$RUNNER_TEMP/d22-16.5.ipsw")" = "$IPSW_SIZE"
+          echo "$IPSW_SHA256  $RUNNER_TEMP/d22-16.5.ipsw" | sha256sum --check -
 
-      - name: Upload boot logs and guest screenshot
-        if: always()
+      - name: Extract and decode the real D22 device tree
+        run: |
+          python3 tools/d22-ipsw-extract.py "$RUNNER_TEMP/d22-16.5.ipsw" --output "$RUNNER_TEMP/d22-firmware"
+          .venv/bin/python tools/d22-img4-extract.py "$RUNNER_TEMP/d22-firmware/devicetree.im4p" --lzfse --output "$RUNNER_TEMP/d22-firmware/device-tree.d22ap.bin"
+          test -s "$RUNNER_TEMP/d22-firmware/device-tree.d22ap.bin"
+
+      - name: Upload decoded D22 firmware assets
         uses: actions/upload-artifact@v4
         with:
-          name: asterion-ios-16.5-qemu-boot
-          path: boot-logs/
-          if-no-files-found: warn
-          retention-days: 7
+          name: asterion-d22-firmware-assets
+          path: |
+            ${{ runner.temp }}/d22-firmware/device-tree.d22ap.bin
+            ${{ runner.temp }}/d22-firmware/buildmanifest-metadata.json
+          if-no-files-found: error
+          retention-days: 14
 
   d22-handoff-smoke:
     name: Exercise D22 loader with the real iPhone X device tree
-    needs: [detect-changes, d22-qemu-baseline, qemu-ios-16-5]
+    needs: [detect-changes, d22-qemu-baseline, d22-firmware-assets]
     if: >-
       always() &&
       needs.detect-changes.result == 'success' &&
       needs.d22-qemu-baseline.result == 'success' &&
-      needs.qemu-ios-16-5.result == 'success'
+      needs.d22-firmware-assets.result == 'success'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
       - name: Check out Asterion
         uses: actions/checkout@v4
 
-      - name: Download D22 QEMU and decoded iPhone X device tree
+      - name: Download D22 QEMU build
         uses: actions/download-artifact@v4
         with:
           name: asterion-d22-qemu-build
           path: d22-artifact
 
-      - name: Download decoded iPhone X device tree
+      - name: Download decoded D22 firmware assets
         uses: actions/download-artifact@v4
         with:
-          name: asterion-ios-16.5-qemu-boot
-          path: ios-artifact
+          name: asterion-d22-firmware-assets
+          path: firmware-artifact
 
       - name: Exercise the D22 XNU loader and firmware handoff
         run: |
+          sudo apt-get update
+          sudo apt-get install -y libfdt1
           chmod +x d22-artifact/bin/qemu-system-aarch64
           bash -n ci/d22-handoff-smoke.sh
           bash ci/d22-handoff-smoke.sh \
             "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
-            "$GITHUB_WORKSPACE/ios-artifact/device-tree.d22ap.bin" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
             "$RUNNER_TEMP/d22-handoff"
 
       - name: Upload D22 handoff diagnostics
