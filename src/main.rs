@@ -242,6 +242,13 @@ impl AsterionApp {
         });
     }
 
+    fn start_instance_boot(&mut self, _instance: Instance) {
+        self.status = "D22 boot is not available yet".into();
+        self.error = Some(
+            "Asterion is still bringing up the native iPhone X QEMU machine. No genuine iOS kernel has booted yet.".into(),
+        );
+    }
+
     fn check_for_updates(&mut self) {
         self.update_checking = true;
         self.update_message = "Checking GitHub for a published release…".into();
