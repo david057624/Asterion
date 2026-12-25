@@ -33,7 +33,7 @@ RUNTIME_ROOT = Path(__file__).resolve().parent.parent
 LZFSE_WHEEL = "lzfse-0.4.2.post1-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
 LZFSE_SHA256 = "c0c383a8ddf31c8300646622802584e180d96476d3728ea91ee57be8fe4ec3e6"
 REQUIRED = {
-    "bin/qemu-system-aarch64", "qemu/run-d22.sh", "qemu/d22-wsl-probe.py",
+    "bin/qemu-system-aarch64", "qemu/run-d22.sh", "qemu/d22-wsl-probe.py", "qemu/d22_bootfb_preview.py",
     "tools/d22-ipsw-extract.py", "tools/d22-img4-extract.py",
     "tools/d22-macho-inspect.py", "tools/d22-prepare-restore.py",
     "tools/d22-virtual-boot-context.py", "sources/qemu-corresponding-source.tar.gz",
@@ -262,7 +262,8 @@ def prepare(instance: Path, work: Path, root: Path, python: Path, virtual: bool,
     }
 
 
-def run(instance: Path, *, virtual: bool) -> int:
+def run(instance: Path, *, virtual: bool, bootfb_preview: bool = False) -> int:
+    require(not bootfb_preview or virtual, "Boot framebuffer preview requires explicit virtual restore diagnostic mode")
     config = instance_config(instance)
     logs = instance / "Logs"
     logs.mkdir(exist_ok=True)
@@ -271,7 +272,10 @@ def run(instance: Path, *, virtual: bool) -> int:
     log_path = logs / (prefix + ".log")
     session = {"session": prefix, "pid": os.getpid(), "start": process_start(os.getpid()),
                "instance": str(instance), "launcher": str(Path(__file__).resolve()),
-               "log": log_path.name, "virtual_driver_probe": virtual, "verified_normal_ios": False}
+               "log": log_path.name, "virtual_driver_probe": virtual, "verified_normal_ios": False,
+               "bootfb_preview": bootfb_preview}
+    if bootfb_preview:
+        session["preview_metadata"] = prefix + "-bootfb.json"
     def stage(name: str, detail: str) -> None:
         atomic_json(state, dict(session, stage=name, detail=detail))
         print(f"{name}: {detail}", flush=True)
@@ -279,8 +283,12 @@ def run(instance: Path, *, virtual: bool) -> int:
     cache = cache_base()
     slot = cache / "instances" / config["id"]
     with held_lock(slot / "run.lock"):
+        stopping = False
         def on_stop(_signum, _frame):
-            raise StopRequested()
+            nonlocal stopping
+            if not stopping:
+                stopping = True
+                raise StopRequested()
         old = signal.signal(signal.SIGTERM, on_stop)
         try:
             atomic_json(slot / "owner.json", session)
@@ -293,16 +301,35 @@ def run(instance: Path, *, virtual: bool) -> int:
                 with tempfile.TemporaryDirectory(prefix="run-", dir=slot) as tmp:
                     fields = prepare(instance, Path(tmp), RUNTIME_ROOT, python, virtual, log=log)
                     env = os.environ.copy()
-                    env.update(fields, D22_QEMU=str(binary), PATH=str(python.parent) + os.pathsep + env.get("PATH", ""))
+                    # Ignore inherited display switches. Only this explicit
+                    # diagnostic mode owns a private QMP endpoint.
+                    env.update(fields, D22_QEMU=str(binary), PATH=str(python.parent) + os.pathsep + env.get("PATH", ""),
+                               D22_BOOTFB_PREVIEW="0", D22_QMP_SOCKET="")
                     stage("restore-probe-running", "QEMU diagnostic running; normal installed iOS userspace and display are NOT verified.")
-                    status = run_process(["bash", str(RUNTIME_ROOT / "qemu/run-d22.sh")], cwd=RUNTIME_ROOT,
-                                         env=env, log=log)
+                    command = ["bash", str(RUNTIME_ROOT / "qemu/run-d22.sh")]
+                    if bootfb_preview:
+                        # Import only after the runtime kit checksum manifest
+                        # has verified every file, including this module.
+                        from d22_bootfb_preview import FramePreview
+                        # Linux Unix sockets have a short path limit; use an
+                        # owned mode-0700 native /tmp directory, never DrvFS.
+                        with tempfile.TemporaryDirectory(prefix="asterion-qmp-", dir="/tmp") as private:
+                            socket_path = Path(private) / "qmp.sock"
+                            env.update(D22_BOOTFB_PREVIEW="1", D22_QMP_SOCKET=str(socket_path))
+                            observer = FramePreview(socket_path, logs, prefix)
+                            observer.start()
+                            try:
+                                status = run_process(command, cwd=RUNTIME_ROOT, env=env, log=log)
+                            finally:
+                                observer.close()
+                    else:
+                        status = run_process(command, cwd=RUNTIME_ROOT, env=env, log=log)
                 stage("exited", f"Diagnostic process exited ({status}); no normal installed iOS boot certification.")
                 return status if status >= 0 else 128 - status
         except (StopRequested, KeyboardInterrupt):
             stage("stopped", "Stopped the owned D22 diagnostic process.")
             return 130
-        except (OSError, ValueError, ProbeError, subprocess.SubprocessError) as exc:
+        except (OSError, ValueError, RuntimeError, ImportError, subprocess.SubprocessError) as exc:
             stage("failed", str(exc))
             return 2
         finally:
@@ -351,8 +378,11 @@ def main() -> int:
     parser.add_argument("instance", nargs="?", type=Path)
     parser.add_argument("--virtual-driver-probe", action="store_true",
                         help="Disposable unsigned virtual DT context; not signed boot or an installed iOS system")
+    parser.add_argument("--boot-framebuffer-preview", action="store_true",
+                        help="Explicit private-QMP actual guest RAM boot-console snapshots; not native display, input or normal iOS")
     args = parser.parse_args()
     try:
+        require(args.command == "run" or not args.boot_framebuffer_preview, "Boot framebuffer preview is only a run mode")
         if args.command == "package-check":
             runtime_files(RUNTIME_ROOT)
             print("D22 runtime package integrity verified (no host check or guest boot attempted)")
@@ -365,7 +395,7 @@ def main() -> int:
         require(args.instance is not None, "Instance directory required")
         instance = args.instance.resolve(strict=True)
         if args.command == "run":
-            return run(instance, virtual=args.virtual_driver_probe)
+            return run(instance, virtual=args.virtual_driver_probe, bootfb_preview=args.boot_framebuffer_preview)
         if args.command == "stop":
             return stop(instance)
         instance_config(instance)

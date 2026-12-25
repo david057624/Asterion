@@ -29,6 +29,7 @@ jobs:
               - 'ci/d22-handoff-smoke.sh'
               - 'ci/d22-driver-smoke.sh'
               - 'ci/d22-bootfb-smoke.py'
+              - 'ci/d22-bootfb-preview-smoke.py'
               - 'ci/d22-storage-qtest.py'
               - 'ci/d22-storage-dt-check.py'
               - 'tests/test-t8015-storage.c'
@@ -50,6 +51,7 @@ jobs:
               - 'ci/package-d22-wsl.py'
               - 'ci/d22-wsl-requirements.txt'
               - 'tests/test_d22_wsl_probe.py'
+              - 'tests/test_d22_bootfb_preview.py'
               - 'src/d22_runtime.rs'
               - 'installer/**'
               - '.github/workflows/windows-d22-diagnostic.yml'
@@ -125,6 +127,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_d22_virtual_boot_context.py' -v
           python3 -m unittest discover -s tests -p 'test_d22_prepare_restore.py' -v
           python3 -m unittest discover -s tests -p 'test_d22_wsl_probe.py' -v
+          python3 -m unittest discover -s tests -p 'test_d22_bootfb_preview.py' -v
           python3 -m unittest discover -s tests -p 'test_d22_restore_ci.py' -v
 
       - name: Build pinned D22 QEMU and verify machine registration
@@ -322,6 +325,22 @@ jobs:
           python3 ci/d22-storage-qtest.py \
             "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
             "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" | tee "$logs/qtest.txt"
+
+      - name: Verify private Unix-QMP boot framebuffer preview (synthetic guest only)
+        run: |
+          work="$RUNNER_TEMP/d22-bootfb-preview-work"
+          logs="$RUNNER_TEMP/d22-handoff/bootfb-preview"
+          mkdir -p "$work" "$logs"
+          retain_preview_logs() {
+            for name in qemu.stdout synthetic-guest-packed.ppm; do
+              if [[ -f "$work/$name" ]]; then cp "$work/$name" "$logs/$name"; fi
+            done
+          }
+          trap retain_preview_logs EXIT
+          python3 ci/d22-bootfb-preview-smoke.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
+            "$work" | tee "$logs/result.json"
 
       - name: Exercise genuine XNU in development-only virtual boot context
         run: |

@@ -18,7 +18,7 @@ LZFSE_WHEEL = "lzfse-0.4.2.post1-cp310-cp310-manylinux2014_x86_64.manylinux_2_17
 LZFSE_SHA256 = "c0c383a8ddf31c8300646622802584e180d96476d3728ea91ee57be8fe4ec3e6"
 
 FILES = (
-    "qemu/run-d22.sh", "qemu/d22-wsl-probe.py",
+    "qemu/run-d22.sh", "qemu/d22-wsl-probe.py", "qemu/d22_bootfb_preview.py",
     "tools/d22-ipsw-extract.py", "tools/d22-img4-extract.py",
     "tools/d22-macho-inspect.py", "tools/d22-prepare-restore.py",
     "tools/d22-virtual-boot-context.py",

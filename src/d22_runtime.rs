@@ -1,6 +1,7 @@
 //! WSL2 diagnostic host integration; no inference of guest userspace boot.
 use crate::instances::Instance;
 use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Seek, SeekFrom},
@@ -57,6 +58,7 @@ pub struct ProbeSession {
     pub host_log: PathBuf,
     instance: Instance,
     previous_session: Option<String>,
+    pub bootfb_preview: bool,
     child: Child,
 }
 
@@ -84,6 +86,54 @@ impl ProbeSession {
         classify_restore_log(&String::from_utf8_lossy(&buffer))
     }
 
+    /// Read only the captured frame referenced by this session's atomically
+    /// published metadata. Never read from a monitor socket or accept input.
+    pub fn preview_update(&self, known_frame: Option<u64>) -> Result<Option<PreviewUpdate>> {
+        if !self.bootfb_preview { return Ok(None); }
+        let waiting = || PreviewUpdate { detail: "Waiting for actual guest boot framebuffer pixels".into(), live: false, frame: None };
+        let Some(session) = session_value(&self.instance) else { return Ok(Some(waiting())); };
+        let Some(id) = session["session"].as_str() else { return Ok(Some(waiting())); };
+        if self.previous_session.as_deref() == Some(id) { return Ok(Some(waiting())); }
+        anyhow::ensure!(safe_session_id(id) && session["bootfb_preview"] == true, "Invalid boot framebuffer session metadata");
+        let metadata_name = format!("{id}-bootfb.json");
+        anyhow::ensure!(session["preview_metadata"].as_str() == Some(metadata_name.as_str()), "Preview metadata does not belong to this session");
+        let logs = self.instance.root_dir().join("Logs");
+        let metadata = logs.join(metadata_name);
+        if !metadata.is_file() { return Ok(Some(waiting())); }
+        let file = fs::File::open(&metadata)?;
+        anyhow::ensure!(file.metadata()?.len() <= 16 * 1024, "Preview metadata exceeds bounded size");
+        let mut raw = Vec::new();
+        file.take(16 * 1024 + 1).read_to_end(&mut raw)?;
+        anyhow::ensure!(raw.len() <= 16 * 1024, "Preview metadata exceeds bounded size");
+        let value: serde_json::Value = serde_json::from_slice(&raw)?;
+        anyhow::ensure!(value["session"].as_str() == Some(id) &&
+            value["source"].as_str() == Some("qemu-screendump-guest-ram-bootfb") &&
+            value["normal_ios_verified"] == false && value["native_display_verified"] == false,
+            "Preview evidence source/session not recognized");
+        let detail = value["detail"].as_str().unwrap_or("Waiting for boot framebuffer pixels")
+            .chars().take(240).collect::<String>();
+        if value["status"].as_str() != Some("actual-frame") {
+            return Ok(Some(PreviewUpdate { detail, live: false, frame: None }));
+        }
+        let frame_id = value["frame_id"].as_u64().filter(|v| *v > 0).context("Invalid frame ID")?;
+        if Some(frame_id) == known_frame {
+            return Ok(Some(PreviewUpdate { detail, live: true, frame: None }));
+        }
+        let filename = format!("{id}-bootfb-{frame_id:08}.ppm");
+        anyhow::ensure!(value["filename"].as_str() == Some(filename.as_str()), "Preview frame path does not belong to this session");
+        anyhow::ensure!(value["width"].as_u64() == Some(PREVIEW_WIDTH as u64) && value["height"].as_u64() == Some(PREVIEW_HEIGHT as u64),
+            "Unexpected D22 boot framebuffer dimensions");
+        let path = logs.join(filename);
+        let file = fs::File::open(path)?;
+        anyhow::ensure!(file.metadata()?.len() == (PREVIEW_HEADER.len() + PREVIEW_RGB_BYTES) as u64,
+            "Invalid D22 preview PPM file length");
+        let mut ppm = Vec::new();
+        file.take((PREVIEW_HEADER.len() + PREVIEW_RGB_BYTES + 1) as u64).read_to_end(&mut ppm)?;
+        let rgb = validate_ppm(&ppm, value["rgb_sha256"].as_str().context("Missing RGB digest")?)?;
+        anyhow::ensure!(value["all_black"].as_bool() == Some(rgb.iter().all(|&v| v == 0)), "Preview metadata does not match guest pixels");
+        Ok(Some(PreviewUpdate { detail, live: true, frame: Some(PreviewFrame { id: frame_id, rgb }) }))
+    }
+
     pub fn state_label(&self) -> Option<String> {
         let value = session_value(&self.instance)?;
         let session = value["session"].as_str()?;
@@ -97,6 +147,27 @@ impl ProbeSession {
     }
 }
 
+pub const PREVIEW_WIDTH: usize = 1125;
+pub const PREVIEW_HEIGHT: usize = 2436;
+const PREVIEW_RGB_BYTES: usize = PREVIEW_WIDTH * PREVIEW_HEIGHT * 3;
+const PREVIEW_HEADER: &[u8] = b"P6\n1125 2436\n255\n";
+
+pub struct PreviewFrame { pub id: u64, pub rgb: Vec<u8> }
+pub struct PreviewUpdate { pub detail: String, pub live: bool, pub frame: Option<PreviewFrame> }
+
+fn safe_session_id(id: &str) -> bool {
+    id.starts_with("d22-") && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn validate_ppm(ppm: &[u8], expected_hash: &str) -> Result<Vec<u8>> {
+    anyhow::ensure!(ppm.starts_with(PREVIEW_HEADER) && ppm.len() == PREVIEW_HEADER.len() + PREVIEW_RGB_BYTES,
+        "Unexpected PPM header or bounded boot framebuffer size");
+    let rgb = &ppm[PREVIEW_HEADER.len()..];
+    anyhow::ensure!(format!("{:x}", Sha256::digest(rgb)) == expected_hash,
+        "Boot framebuffer bytes do not match QEMU screenshot metadata");
+    Ok(rgb.to_vec())
+}
+
 // Evidence from genuine serial lines, not from process creation or fabricated
 // success markers. The restore ramdisk is NOT the installed system volume.
 fn classify_restore_log(log: &str) -> Option<&'static str> {
@@ -108,11 +179,14 @@ fn classify_restore_log(log: &str) -> Option<&'static str> {
     else { None }
 }
 
-fn probe_args(distro: &str, launcher: &str, action: &str, instance: &str, virtual_probe: bool) -> Vec<String> {
+fn probe_args(distro: &str, launcher: &str, action: &str, instance: &str, virtual_probe: bool, bootfb_preview: bool) -> Vec<String> {
     let mut args: Vec<String> = ["--distribution", distro, "--exec", "python3", launcher, action, instance]
         .into_iter().map(str::to_owned).collect();
     if virtual_probe {
         args.push("--virtual-driver-probe".to_owned());
+    }
+    if bootfb_preview {
+        args.push("--boot-framebuffer-preview".to_owned());
     }
     args
 }
@@ -179,7 +253,7 @@ fn launcher_paths(instance: &Instance, launching: bool) -> Result<(String, Strin
     Ok((distro, launcher, instance_path))
 }
 
-pub fn start(instance: Instance) -> Result<ProbeSession> {
+pub fn start(instance: Instance, bootfb_preview: bool) -> Result<ProbeSession> {
     #[cfg(windows)]
     {
         let logs = instance.root_dir().join("Logs");
@@ -198,16 +272,16 @@ pub fn start(instance: Instance) -> Result<ProbeSession> {
         let previous_session = session_value(&instance).and_then(|v| v["session"].as_str().map(str::to_owned));
         // This UI action is explicitly labeled virtual restore diagnostic.
         // There is no ordinary/signed iOS boot mode enabled by this patch.
-        let child = wsl_command()?.args(probe_args(&distro, &launcher, "run", &instance_path, true))
+        let child = wsl_command()?.args(probe_args(&distro, &launcher, "run", &instance_path, true, bootfb_preview))
             .stdin(Stdio::null()).stdout(Stdio::from(log)).stderr(Stdio::from(err)).spawn()
             .context("Could not launch the D22 WSL2 diagnostic")?;
         Ok(ProbeSession {
-            instance_id: instance.id.clone(), host_log, instance, previous_session, child,
+            instance_id: instance.id.clone(), host_log, instance, previous_session, bootfb_preview, child,
         })
     }
     #[cfg(not(windows))]
     {
-        let _ = instance;
+        let _ = (instance, bootfb_preview);
         anyhow::bail!("The GUI diagnostic launcher requires Windows 11 WSL2. Use qemu/run-d22.sh for development on Linux.")
     }
 }
@@ -216,7 +290,7 @@ pub fn stop(instance: &Instance) -> Result<String> {
     #[cfg(windows)]
     {
         let (distro, launcher, instance_path) = launcher_paths(instance, false)?;
-        let output = wsl_command()?.args(probe_args(&distro, &launcher, "stop", &instance_path, false))
+        let output = wsl_command()?.args(probe_args(&distro, &launcher, "stop", &instance_path, false, false))
             .output().context("Could not request that the owned WSL diagnostic stop")?;
         anyhow::ensure!(output.status.success(), "Stop request failed: {}", wsl_error_text(if output.stderr.is_empty() { &output.stdout } else { &output.stderr }));
         Ok(wsl_error_text(&output.stdout))
@@ -231,6 +305,20 @@ pub fn stop(instance: &Instance) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_verified_rgb_pixels_preserve_black() {
+        assert!(safe_session_id("d22-test-123"));
+        assert!(!safe_session_id("d22-../outside"));
+        let mut ppm = PREVIEW_HEADER.to_vec();
+        ppm.resize(PREVIEW_HEADER.len() + PREVIEW_RGB_BYTES, 0);
+        let hash = format!("{:x}", Sha256::digest(&ppm[PREVIEW_HEADER.len()..]));
+        let rgb = validate_ppm(&ppm, &hash).unwrap();
+        assert!(rgb.iter().all(|&v| v == 0));
+        ppm[PREVIEW_HEADER.len()] = 1;
+        assert!(validate_ppm(&ppm, &hash).is_err());
+        assert!(validate_ppm(b"P6\n1 1\n255\n\x00\x00\x00", &hash).is_err());
+    }
 
     #[test]
     fn only_real_restore_serial_evidence_changes_diagnostic_milestone() {
@@ -271,11 +359,14 @@ mod tests {
     fn windows_launch_keeps_paths_as_separate_arguments_without_shell() {
         let launcher = "/mnt/c/Program Files/Asterion/Runtime/d22/qemu/d22-wsl-probe.py";
         let instance = "/mnt/c/Users/Example User & test/AppData/Local/Asterion/Instances/iPhone10-3-20F66-123";
-        let args = probe_args("Ubuntu-22.04", launcher, "run", instance, true);
+        let args = probe_args("Ubuntu-22.04", launcher, "run", instance, true, false);
         assert_eq!(args.iter().map(String::as_str).collect::<Vec<_>>(), vec!["--distribution", "Ubuntu-22.04", "--exec", "python3", launcher,
                               "run", instance, "--virtual-driver-probe"]);
         assert!(!args.iter().any(|a| a == "bash" || a == "-c"));
-        let stop = probe_args("Ubuntu-22.04", launcher, "stop", instance, false);
+        let preview = probe_args("Ubuntu-22.04", launcher, "run", instance, true, true);
+        assert_eq!(preview.last().map(String::as_str), Some("--boot-framebuffer-preview"));
+        assert!(!args.iter().any(|a| a == "--boot-framebuffer-preview"));
+        let stop = probe_args("Ubuntu-22.04", launcher, "stop", instance, false, false);
         assert_eq!(stop[5..].iter().map(String::as_str).collect::<Vec<_>>(), vec!["stop", instance]);
     }
 }

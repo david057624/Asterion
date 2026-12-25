@@ -245,6 +245,27 @@ class ProcessAndFailureTests(unittest.TestCase):
             self.assertIn("runtime kit missing", status["detail"])
             self.assertFalse(status["virtual_driver_probe"])
 
+    def test_default_serial_probe_clears_inherited_preview_switches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); instance=fixture_instance(root)
+            env={"D22_BOOTFB_PREVIEW":"1","D22_QMP_SOCKET":"/tmp/inherited.sock"}
+            with mock.patch.object(probe, "cache_base", return_value=root/"cache"), \
+                 mock.patch.object(probe, "check_host"), mock.patch.object(probe, "runtime_files", return_value=({}, root/"wheel")), \
+                 mock.patch.object(probe, "install_runtime", return_value=(root/"qemu", root/"python")), \
+                 mock.patch.object(probe, "prepare", return_value={}), mock.patch.dict(os.environ,env), \
+                 mock.patch.object(probe, "run_process", return_value=0) as child:
+                self.assertEqual(probe.run(instance,virtual=True),0)
+            actual=child.call_args.kwargs["env"]
+            self.assertEqual(actual["D22_BOOTFB_PREVIEW"],"0")
+            self.assertEqual(actual["D22_QMP_SOCKET"],"")
+            state=json.loads((instance/"Logs/d22-status.json").read_text())
+            self.assertFalse(state["bootfb_preview"])
+            self.assertNotIn("preview_metadata",state)
+
+    def test_preview_not_available_outside_explicit_virtual_probe(self):
+        with self.assertRaisesRegex(probe.ProbeError, "requires explicit virtual"):
+            probe.run(Path("/not-a-real-instance"),virtual=False,bootfb_preview=True)
+
     def test_stale_pid_record_without_lock_never_signals(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

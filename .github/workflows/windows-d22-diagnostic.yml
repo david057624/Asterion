@@ -11,10 +11,12 @@ on:
     paths:
       - '.github/workflows/windows-d22-diagnostic.yml'
       - 'qemu/d22-wsl-probe.py'
+      - 'qemu/d22_bootfb_preview.py'
       - 'src/d22_runtime.rs'
       - 'ci/package-d22-wsl.py'
       - 'ci/d22-wsl-requirements.txt'
       - 'tests/test_d22_wsl_probe.py'
+      - 'tests/test_d22_bootfb_preview.py'
       - 'installer/**'
 
 permissions:
@@ -34,7 +36,9 @@ jobs:
             libglib2.0-dev libpixman-1-dev libfdt-dev libaio-dev \
             zlib1g-dev libbz2-dev liblzo2-dev libsnappy-dev libzstd-dev
       - name: Exercise host launcher fixtures
-        run: python3 -m unittest discover -s tests -p 'test_d22_wsl_probe.py' -v
+        run: |
+          python3 -m unittest discover -s tests -p 'test_d22_wsl_probe.py' -v
+          python3 -m unittest discover -s tests -p 'test_d22_bootfb_preview.py' -v
       - name: Build same fork and preserve corresponding source
         env:
           ASTERION_PACKAGE_QEMU_SOURCE: "1"

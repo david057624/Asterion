@@ -61,10 +61,17 @@ Future normal home-screen path (not implemented by this launcher):
 * Verify the actual installed root mounts and launchd/SpringBoard execute.
 * Implement and verify the T8015 guest-visible display/DCP/scanout and input.
 * Then add a separate normal Boot iOS mode and expose genuine QEMU output
-  via authenticated local-only VNC or WSLg. Keep the current diagnostic
-  serial-only; never replace the guest screen with a host-drawn imitation.
+  via authenticated local-only VNC or WSLg. Keep the default diagnostic
+  serial-only and the boot framebuffer separately opt-in; never replace the guest screen with a host-drawn imitation.
 
-The separate opt-in `ramfb=on` development board model exposes actual
-guest RAM boot-console scanout for synthetic testing; it defaults off in
-QEMU and is not enabled by this Windows launcher. Even a passing synthetic
-scanout test is not a native T8015 CLCD/DCP model or a SpringBoard screen.
+The ordinary Run virtual restore probe remains serial-only with ramfb off.
+A separate Run virtual probe + boot framebuffer preview action explicitly
+requests QEMU's actual guest RAM boot-console scanout. It uses a private,
+per-run Linux Unix QMP endpoint (no TCP/VNC listener or input) and reads
+bounded actual QEMU screenshot RGB bytes via the existing instance Logs.
+If the guest has written no pixels, the preview remains genuinely black
+or waits without displaying any fabricated image. It is neither native
+T8015 CLCD/DCP scanout nor a SpringBoard screen. If the private endpoint or
+preview fails, read the diagnostic log or choose the default serial probe;
+there is no automatic network fallback. The socket is removed with the
+diagnostic and the latest actual PPM snapshots remain in Logs.

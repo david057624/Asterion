@@ -60,6 +60,9 @@ struct AsterionApp {
     creating_instance: bool,
     booting_instance: Option<String>,
     active_probe: Option<d22_runtime::ProbeSession>,
+    preview_texture: Option<egui::TextureHandle>,
+    preview_frame_id: Option<u64>,
+    preview_detail: String,
     stopping_probe: bool,
     firmware_path: Option<PathBuf>,
     firmware: Option<FirmwareInfo>,
@@ -92,6 +95,9 @@ impl Default for AsterionApp {
             creating_instance: false,
             booting_instance: None,
             active_probe: None,
+            preview_texture: None,
+            preview_frame_id: None,
+            preview_detail: String::new(),
             stopping_probe: false,
             firmware_path: None,
             firmware: None,
@@ -251,19 +257,22 @@ impl AsterionApp {
         });
     }
 
-    fn start_instance_boot(&mut self, instance: Instance) {
+    fn start_instance_boot(&mut self, instance: Instance, bootfb_preview: bool) {
         // The only enabled action is a separately labeled virtual restore
         // diagnostic. Never claim ordinary/signed iOS or a home screen boot.
         if self.booting_instance.is_some() || self.active_probe.is_some() || self.stopping_probe {
             return;
         }
         self.booting_instance = Some(instance.id.clone());
+        self.preview_texture = None;
+        self.preview_frame_id = None;
+        self.preview_detail.clear();
         self.status = "Starting WSL2 restore diagnostic…".into();
         self.error = None;
         let sender = self.sender.clone();
         thread::spawn(move || {
             let id = instance.id.clone();
-            let result = d22_runtime::start(instance).map_err(|error| format!("{error:#}"));
+            let result = d22_runtime::start(instance, bootfb_preview).map_err(|error| format!("{error:#}"));
             let _ = sender.send(WorkerMessage::ProbeStarted(id, result));
         });
     }
@@ -311,6 +320,42 @@ impl AsterionApp {
         }
     }
 
+    fn poll_probe_preview(&mut self, ctx: &egui::Context) {
+        let Some(probe) = self.active_probe.as_ref().filter(|probe| probe.bootfb_preview) else {
+            self.preview_texture = None;
+            self.preview_frame_id = None;
+            self.preview_detail.clear();
+            return;
+        };
+        match probe.preview_update(self.preview_frame_id) {
+            Ok(Some(update)) => {
+                self.preview_detail = update.detail;
+                if !update.live {
+                    self.preview_texture = None;
+                    self.preview_frame_id = None;
+                }
+                if let Some(frame) = update.frame {
+                    // Only validated exact QEMU guest RGB screenshot bytes;
+                    // no generated graphics, simulated phone UI or input.
+                    let image = egui::ColorImage::from_rgb(
+                        [d22_runtime::PREVIEW_WIDTH, d22_runtime::PREVIEW_HEIGHT], &frame.rgb);
+                    if let Some(texture) = self.preview_texture.as_mut() {
+                        texture.set(image, egui::TextureOptions::LINEAR);
+                    } else {
+                        self.preview_texture = Some(ctx.load_texture("d22-actual-bootfb", image, egui::TextureOptions::LINEAR));
+                    }
+                    self.preview_frame_id = Some(frame.id);
+                }
+            }
+            Ok(None) => {},
+            Err(error) => {
+                self.preview_texture = None;
+                self.preview_frame_id = None;
+                self.preview_detail = format!("Boot framebuffer preview unavailable: {error:#}");
+            }
+        }
+    }
+
     fn probe_controls(&mut self, ui: &mut egui::Ui, instance: &Instance, allow_stop: bool) {
         if !d22_runtime::supported(instance) {
             ui.add_enabled(false, egui::Button::new("D22 diagnostic unavailable"));
@@ -326,7 +371,10 @@ impl AsterionApp {
         let label = if preparing { "Starting probe…" } else if active { "Diagnostic running" } else { "Run virtual restore probe" };
         if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
             self.selected_instance = Some(instance.id.clone());
-            self.start_instance_boot(instance.clone());
+            self.start_instance_boot(instance.clone(), false);
+        }
+        if allow_stop && ui.add_enabled(enabled, egui::Button::new("Run virtual probe + boot framebuffer preview")).clicked() {
+            self.start_instance_boot(instance.clone(), true);
         }
         // Also allow stopping a previously launched diagnostic after GUI
         // restart. The WSL helper authenticates its own PID and instance ID.
@@ -458,6 +506,7 @@ impl AsterionApp {
             }
         }
         self.poll_instance_probe();
+        self.poll_probe_preview(ctx);
         ctx.request_repaint_after(Duration::from_millis(250));
     }
 
@@ -771,6 +820,17 @@ impl AsterionApp {
                     }
                     self.probe_controls(ui, &instance, true);
                 });
+                if self.active_probe.as_ref().is_some_and(|probe| probe.instance_id == instance.id && probe.bootfb_preview) {
+                    ui.separator();
+                    ui.label(egui::RichText::new("ACTUAL GUEST RAM BOOT FRAMEBUFFER · DIAGNOSTIC ONLY").strong());
+                    ui.label(muted(&self.preview_detail));
+                    ui.label(muted("Private Unix-QMP snapshots, no touch or input. This is not a native display/DCP or SpringBoard boot."));
+                    if let Some(texture) = &self.preview_texture {
+                        let width = ui.available_width().min(340.0);
+                        let height = width * d22_runtime::PREVIEW_HEIGHT as f32 / d22_runtime::PREVIEW_WIDTH as f32;
+                        ui.add(egui::Image::new((texture.id(), egui::vec2(width, height))));
+                    }
+                }
                 ui.label(muted("Virtual restore probe is experimental, uses a disposable development-only DT, and is not signed boot or normal iOS userspace. Read Windows-D22.txt for manual WSL2 prerequisites. Closing the GUI does not stop an existing probe; use Stop diagnostic."));
                 ui.label(muted("Files: Firmware/firmware.ipsw · System/ · Logs/ · Tools/Incoming/ · instance.json"));
                 ui.label(muted(&self.install_message));
