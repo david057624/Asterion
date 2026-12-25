@@ -1,7 +1,9 @@
 import hashlib
 import importlib.util
 from pathlib import Path
+import tempfile
 import unittest
+from unittest import mock
 p = Path(__file__).resolve().parents[1] / "ci/d22-ans-discovery.py"
 spec = importlib.util.spec_from_file_location("discovery", p)
 d = importlib.util.module_from_spec(spec)
@@ -16,6 +18,20 @@ STOP=P+"STOP reason=unsupported_ans_access no_firmware=1 no_dma=1 no_disk=1"
 BUDGET_STOP=P+"STOP reason=trace_budget no_firmware=1 no_dma=1 no_disk=1"
 
 class Tests(unittest.TestCase):
+    def test_both_stock_trees_require_exact_size_and_digest(self):
+        self.assertEqual(set(d.STOCK_TREES.values()), {"iPhone10,3", "iPhone10,6"})
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp) / "board.dtb"
+            for size, digest in d.STOCK_TREES:
+                tree.write_bytes(bytes(size))
+                with self.assertRaisesRegex(ValueError, "stock payload: dt"):
+                    d.verify_inputs({"dt": tree})
+                with mock.patch.object(d, "sha", return_value=digest):
+                    self.assertEqual(d.verify_inputs({"dt": tree}), {"dt": digest})
+                    tree.write_bytes(bytes(size - 1))
+                    with self.assertRaisesRegex(ValueError, "stock payload: dt"):
+                        d.verify_inputs({"dt": tree})
+
     def test_no_probe(self):
         r=d.classify([d.MODE])
         self.assertFalse(r["ans_mmio_observed"])

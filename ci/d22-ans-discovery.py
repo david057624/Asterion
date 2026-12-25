@@ -11,8 +11,11 @@ import struct
 import subprocess
 import tempfile
 
+STOCK_TREES = {
+    (186040, "561439e7c3682e226a9e9955c219a8a3ef65a733dbb1e1839a741cab376f5863"): "iPhone10,3",
+    (187244, "190639379c543425e23968c85ed2a19df811fe9a719b6adc0ebe27dbcf1370a6"): "iPhone10,6",
+}
 EXPECTED = {
-    "dt": (187244, "190639379c543425e23968c85ed2a19df811fe9a719b6adc0ebe27dbcf1370a6"),
     "kernel": (50888704, "e6fa75598f47b5a9460a60913e2ac8e4cd6cd60eb475bb31da65b68ffbcfdad5"),
     "ramdisk": (106954752, "abf6d0281cffd6fdead38043e0a6291189164d2c06383218adcb95d8dc25efc8"),
     "trustcache": (5546, "6157a12dfbf2a3ef6b6467a60b9679853229e986a8a98cb28dedfe05fd5591f5"),
@@ -37,10 +40,15 @@ def sha(path):
     return hash_.hexdigest()
 
 def verify_inputs(paths):
+    digests = {}
     for name, path in paths.items():
-        if not path.is_file() or path.stat().st_size != EXPECTED[name][0] or sha(path) != EXPECTED[name][1]:
+        allowed = STOCK_TREES if name == "dt" else (EXPECTED[name],)
+        if not path.is_file() or path.stat().st_size not in {size for size, _ in allowed}:
             raise ValueError("unexpected stock payload: " + name)
-    return {k: EXPECTED[k][1] for k in paths}
+        digests[name] = sha(path)
+        if (path.stat().st_size, digests[name]) not in allowed:
+            raise ValueError("unexpected stock payload: " + name)
+    return digests
 
 def classify(lines):
     modes = 0
@@ -178,12 +186,14 @@ def main():
              "trustcache": prepared / "restore-trustcache.raw",
              "static_trustcache": prepared / "static-trustcache.raw"}
     digests = verify_inputs(files)
+    product = STOCK_TREES[dt.stat().st_size, digests["dt"]]
     repo = Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory(prefix="asterion-ans-cold-") as directory:
         scratch = Path(directory)
         virt, nvram = scratch / "virtual.dtb", scratch / "nvram"
         subprocess.run(["python3", "-B", str(repo / "tools/d22-virtual-boot-context.py"),
-                        str(dt), "--output", str(virt), "--virtual-bridges", "--virtual-fixed-opp"],
+                        str(dt), "--output", str(virt), "--expect-model", product,
+                        "--virtual-bridges", "--virtual-fixed-opp"],
                        check=True, stdout=subprocess.DEVNULL)
         hdr = struct.pack("<III4BII", 0x4e565633, 8192, 1, 0x7f, 0, 1, 0, 4096, 4096)
         nvram.write_bytes(hdr + b"\xff" * (8192-len(hdr)))
@@ -215,7 +225,8 @@ def main():
             if not valid or disk.read_bytes() != bytes(4096):
                 raise ValueError("negative gate did not fail closed: " + label)
             negatives[label] = True
-        result = {"negative_gates": negatives, "input_sha256": digests, "qemu_sha256": sha(qemu)}
+        result = {"negative_gates": negatives, "product_type": product,
+                  "input_sha256": digests, "qemu_sha256": sha(qemu)}
         if not args.negative_only:
             log, serial = scratch / "discovery.log", scratch / "discovery.serial"
             virtual_digest = sha(virt)

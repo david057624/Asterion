@@ -48,12 +48,26 @@ def main():
         data=a.dtb.read_bytes(); irq=struct.pack("<5I",266,265,268,267,270)
         assert data.count(irq)==1, "ANS IRQ test mutation not unique"
         mutated.write_bytes(data.replace(irq,struct.pack("<5I",266,265,268,267,269),1))
+        # A valid interrupt list must not hide cross-board node references.
+        model = struct.pack("<32sI", b"model", 11)
+        d22 = model + b"iPhone10,3\0"
+        d221 = model + b"iPhone10,6\0"
+        assert data.count(d22) + data.count(d221) == 1, "Expected one stock iPhone X root model"
+        source, other, parent, wrong = (d22, d221, 75, 77) if d22 in data else (d221, d22, 77, 75)
+        bad_model = d / "wrong-model.dtb"
+        bad_model.write_bytes(data.replace(source, other, 1))
+        link = struct.pack("<32sII", b"iommu-parent", 4, parent)
+        assert data.count(link) == 1, "Expected one ANS to SART link"
+        bad_parent = d / "wrong-parent.dtb"
+        bad_parent.write_bytes(data.replace(link, struct.pack("<32sII", b"iommu-parent", 4, wrong), 1))
         # TCG dummy input is valid only for the old tests; deliberately reject
         # it here before its first vCPU instruction. -S and no actual guest.
         for name, dt, accel, attach, expected in (
             ("QTEST_REJECTED",a.dtb,"qtest",False,"TCG with no block backend required"),
             ("BACKEND_REJECTED",a.dtb,"tcg",True,"TCG with no block backend required"),
             ("LAYOUT_REJECTED",mutated,"tcg",False,"unexpected ANS layout"),
+            ("MODEL_REJECTED",bad_model,"tcg",False,"unexpected ANS layout"),
+            ("SART_LINK_REJECTED",bad_parent,"tcg",False,"unexpected ANS layout"),
             ("SYNTHETIC_KERNEL_REJECTED",a.dtb,"tcg",False,
              "expected stock 20F66 restore inputs and empty virtual NVRAM"),
         ):

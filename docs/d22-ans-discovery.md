@@ -1,4 +1,4 @@
-# Optional cold ANS discovery for D221 restore bring-up
+# Optional cold ANS discovery for D22 and D221 restore bring-up
 
 This is an **observation profile**, not an ANS NVMe controller, RTKit
 implementation, disk, firmware loader, signed boot, or installed iOS.
@@ -10,8 +10,9 @@ The profile exposes precisely the stock 20F66 ANS and sart-ans compatible
 nodes only. It requires TCG, no QTest, no block backend, known stock
 kernel/restore ramdisk/restore trustcache SHA256 digests, known empty virtual
 NVRAM, and existing md0 restore boot arguments. The private runner separately
-requires exact original unsigned D221 DT SHA256 and static trustcache digest;
-the derived temporary virtual DT uses the ordinary restore context
+requires the exact original 20F66 D22AP or D221AP device-tree size and SHA256,
+the corresponding root model and the static trustcache digest. The
+derived temporary virtual DT uses the ordinary restore context
 constructor. Direct flag use outside the runner is not a stock-DT provenance
 claim. No real device identity, personalized ticket, physical disk,
 authorization bypass, SEP, arbitrary DMA, USB or secure storage is used.
@@ -22,13 +23,21 @@ LF), so another reader can independently reconstruct the same classifier result.
 
 ## Behavior
 
-Original D221 DT contains six distinct nonempty ANS MMIO apertures
+Both device trees contain six distinct nonempty ANS MMIO apertures
 (0x257000000/0xc000, 0x259d20000/0x2000, 0x259cc0000/0x60000,
 0x258000000/0x10000, 0x259b90000/0x8000, 0x259d43c00/0x400),
 a nested CPU RUN register at 0x259d20044, and two zero tuples. The separate
 SART aperture is 0x259c50000/0x8000. The DT specifies IRQs in exact order
-266,265,268,267,270, IOP version 1, SART phandle77, ANS phandle75, clock/power
-gate154, clock IDs311/312, and NVMe index4. The existing packed PMGR table
+266,265,268,267,270, IOP version 1, clock/power gate 154, clock IDs 311/312
+and NVMe index 4. The ANS, SART and AIC phandles are local to each board.
+
+| Model | Target | ANS | SART (iommu-parent) | AIC (interrupt-parent) |
+| --- | --- | --- | --- | --- |
+| iPhone10,3 | D22 | 73 | 75 | 28 |
+| iPhone10,6 | D221 | 75 | 77 | 30 |
+
+QEMU checks that each reference resolves uniquely to the expected node
+under arm-io for the selected model. The existing packed PMGR table
 resolves ANS2 id1 154, group4,index5 to 0x232080328. Validate these against
 actual temporary DT before making nodes visible and reject any overlapping
 existing MMIO region before mapping. No IRQ wiring/ready state is inferred
@@ -68,7 +77,8 @@ markers remain intact. The additional synthetic policy test exhaustively
 checks each aligned 32-bit read/write throughout the seven windows, bad
 width/address and no DMA/disk interface. Compiled negative tests prove
 default and explicit off hide the observer, QTest and attached fixture disk
-cannot enable it, modified DT is rejected, and synthetic kernel is rejected.
+cannot enable it, and the observer rejects a changed IRQ list, mismatched
+model, incorrect SART reference or synthetic kernel.
 These tests execute no guest code. A full actual QEMU build/negative-gate
 result is required before enabling any real guest observation; portable C
 test and pinned source anchors are not a compiled QEMU result.

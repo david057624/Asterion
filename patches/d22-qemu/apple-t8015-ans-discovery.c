@@ -127,24 +127,42 @@ static bool gate_matches(XNUDTNode *arm_io, XNUDTProp *ranges)
     }
     return hits == 1;
 }
-static bool layout_matches(XNUDTNode *arm_io, XNUDTNode *ans, XNUDTNode *sart)
+static bool layout_matches(XNUDTNode *root, XNUDTNode *arm_io,
+                           XNUDTNode *ans, XNUDTNode *sart)
 {
     static const unsigned indices[] = {0, 1, 3, 4, 5, 6};
     static const uint32_t irqs[] = {266, 265, 268, 267, 270};
-    static const uint32_t phandle[] = {77}, ans_phandle[] = {75};
     static const uint32_t gate[] = {154}, clock[] = {311, 312};
     static const uint32_t nvme_irq[] = {4}, version[] = {1};
+    XNUDTNode *aic = unique_child(arm_io, "aic");
     XNUDTProp *ranges = arm_io ? arm_get_xnu_devicetree_prop(arm_io, "ranges") : NULL;
     XNUDTProp *a = ans ? arm_get_xnu_devicetree_prop(ans, "reg") : NULL;
     XNUDTProp *s = sart ? arm_get_xnu_devicetree_prop(sart, "reg") : NULL;
-    unsigned i, hits = 0;
+    uint32_t ans_id, sart_id, aic_id;
+    unsigned i, ans_hits = 0, sart_hits = 0, aic_hits = 0;
     GList *it;
+    /* Phandles are local to each 20F66 tree. The storage windows and
+     * interrupt numbers are shared, but the node references differ. */
+    if (exact(root, "model", "iPhone10,3") && exact(root, "target-type", "D22")) {
+        ans_id = 73;
+        sart_id = 75;
+        aic_id = 28;
+    } else if (exact(root, "model", "iPhone10,6") &&
+               exact(root, "target-type", "D221")) {
+        ans_id = 75;
+        sart_id = 77;
+        aic_id = 30;
+    } else {
+        return false;
+    }
     if (!exact(ans, "compatible", "iop-ans2,t8015") ||
         !exact(sart, "compatible", "sart,t8015") ||
         !words(ans, "interrupts", irqs, ARRAY_SIZE(irqs)) ||
-        !words(ans, "iommu-parent", phandle, 1) ||
-        !words(ans, "AAPL,phandle", ans_phandle, 1) ||
-        !words(sart, "AAPL,phandle", phandle, 1) ||
+        !words(ans, "interrupt-parent", &aic_id, 1) ||
+        !words(aic, "AAPL,phandle", &aic_id, 1) ||
+        !words(ans, "iommu-parent", &sart_id, 1) ||
+        !words(ans, "AAPL,phandle", &ans_id, 1) ||
+        !words(sart, "AAPL,phandle", &sart_id, 1) ||
         !words(ans, "clock-gates", gate, 1) ||
         !words(ans, "power-gates", gate, 1) ||
         !words(ans, "clock-ids", clock, 2) ||
@@ -169,11 +187,11 @@ static bool layout_matches(XNUDTNode *arm_io, XNUDTNode *ans, XNUDTNode *sart)
         }
     }
     for (it = arm_io->children; it; it = it->next) {
-        if (words(it->data, "AAPL,phandle", phandle, 1)) {
-            hits++;
-        }
+        ans_hits += words(it->data, "AAPL,phandle", &ans_id, 1);
+        sart_hits += words(it->data, "AAPL,phandle", &sart_id, 1);
+        aic_hits += words(it->data, "AAPL,phandle", &aic_id, 1);
     }
-    return hits == 1;
+    return ans_hits == 1 && sart_hits == 1 && aic_hits == 1;
 }
 
 /* Existing actual stock archive payload digests, not signing authorization.
@@ -219,11 +237,13 @@ out:
     }
     return ok;
 }
-bool apple_t8015_ans_discovery_prepare(bool requested, XNUDTNode *arm_io,
+bool apple_t8015_ans_discovery_prepare(bool requested, XNUDTNode *root,
                                       const char *kernel, const char *ramdisk,
                                       const char *trustcache, const char *nvram,
                                       const char *bootargs, Error **errp)
 {
+    XNUDTNode *arm_io;
+
     if (!requested) {
         return true; /* Do not change normal guest node visibility or MMIO. */
     }
@@ -231,9 +251,10 @@ bool apple_t8015_ans_discovery_prepare(bool requested, XNUDTNode *arm_io,
         error_setg(errp, "ASTERION_D22_ANS_DISCOVERY_REJECTED: TCG with no block backend required");
         return false;
     }
+    arm_io = unique_child(root, "arm-io");
     discovery.ans = unique_child(arm_io, "ans");
     discovery.sart = unique_child(arm_io, "sart-ans");
-    if (!layout_matches(arm_io, discovery.ans, discovery.sart)) {
+    if (!layout_matches(root, arm_io, discovery.ans, discovery.sart)) {
         error_setg(errp, "ASTERION_D22_ANS_DISCOVERY_REJECTED: unexpected ANS layout");
         return false;
     }

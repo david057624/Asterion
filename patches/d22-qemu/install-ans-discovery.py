@@ -21,7 +21,7 @@ def main():
     machine = once(machine, anchor, anchor +
                    '\n#include "hw/arm/apple-t8015-ans-discovery.h"')
     anchor = "    T8015StorageProbeLayout storage_layout;"
-    machine = once(machine, anchor, """    if (!apple_t8015_ans_discovery_prepare(s->ans_discovery, node,
+    machine = once(machine, anchor, """    if (!apple_t8015_ans_discovery_prepare(s->ans_discovery, devicetree,
             s->kernelcache_fn, s->ramdisk_fn, s->trustcache_fn,
             s->nvram_fn, s->bootargs, &error_fatal)) {
         exit(1);

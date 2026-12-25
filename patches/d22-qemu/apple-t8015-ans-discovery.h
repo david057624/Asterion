@@ -4,7 +4,7 @@
 #include "hw/arm/xnudt.h"
 #include "qapi/error.h"
 #include "qom/object.h"
-bool apple_t8015_ans_discovery_prepare(bool requested, XNUDTNode *arm_io,
+bool apple_t8015_ans_discovery_prepare(bool requested, XNUDTNode *root,
                                       const char *kernel, const char *ramdisk,
                                       const char *trustcache,
                                       const char *nvram, const char *bootargs,

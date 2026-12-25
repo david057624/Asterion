@@ -14,6 +14,8 @@ on:
       - 'qemu/run-d22.sh'
       - 'qemu/d22_bootfb_preview.py'
       - 'src/d22_runtime.rs'
+      - 'tools/d22-ipsw-extract.py'
+      - 'tools/d22-virtual-boot-context.py'
       - 'ci/package-d22-wsl.py'
       - 'ci/d22-wsl-requirements.txt'
       - 'tests/test_d22_wsl_probe.py'
