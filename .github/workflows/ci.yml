@@ -27,6 +27,7 @@ jobs:
               - 'src/boot.rs'
               - 'src/main.rs'
               - 'ci/build-d22-qemu.sh'
+              - 'ci/d22-handoff-smoke.sh'
               - 'patches/d22-qemu/**'
               - 'src/firmware.rs'
               - 'src/device_tree.rs'
@@ -34,6 +35,7 @@ jobs:
               - 'tools/a11-dtb-inspect/**'
               - 'src/bin/**'
               - 'ci/boot-smoke.sh'
+              - 'ci/d22-handoff-smoke.sh'
               - '.github/workflows/ci.yml'
             d22:
               - 'src/apple_device_tree.rs'
