@@ -38,6 +38,7 @@ jobs:
               - 'ci/d22-bootfb-smoke.py'
               - 'ci/d22-bootfb-preview-smoke.py'
               - 'ci/d22-storage-qtest.py'
+              - 'ci/d22-usb-gadget-qtest.py'
               - 'ci/d22-storage-dt-check.py'
               - 'ci/d22-ans-discovery.py'
               - 'ci/d22-ans-discovery-gates.py'
@@ -45,6 +46,7 @@ jobs:
               - 'tests/test_d22_ans_discovery.py'
               - 'docs/d22-ans-discovery.md'
               - 'tests/test-t8015-storage.c'
+              - 'tests/test-t8015-usb-gadget.c'
               - 'ci/d22-cpu-start-fixture.py'
               - 'ci/d22-cpu-start-smoke.sh'
               - 'ci/d22-fiq-overlap-smoke.py'
@@ -421,6 +423,22 @@ jobs:
           python3 -B ci/d22-ans-discovery-gates.py \
             "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
             "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" | tee "$logs/negative-gates.txt"
+
+      - name: Verify isolated synthetic D22 USB gadget QTest transport
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/d22-handoff/usb-gadget-qtest"
+          mkdir -p "$logs"
+          cc -std=c11 -O2 -g -Wall -Wextra -Werror -Wconversion -Wshadow \
+            -Wstrict-prototypes -Wmissing-prototypes -I patches/d22-qemu \
+            patches/d22-qemu/t8015-usb-gadget-core.c tests/test-t8015-usb-gadget.c \
+            -o "$RUNNER_TEMP/test-t8015-usb-gadget"
+          "$RUNNER_TEMP/test-t8015-usb-gadget" | tee "$logs/core.txt"
+          grep -Fxq DWC2_GADGET_HOST_FIXTURE_ONLY_NOT_IOS_OR_RESTORE "$logs/core.txt"
+          python3 ci/d22-usb-gadget-qtest.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" | tee "$logs/qtest.txt"
+          grep -Fxq ASTERION_D22_USB_GADGET_QTEST_SYNTHETIC_TRANSPORT_OK "$logs/qtest.txt"
 
       - name: Verify private Unix-QMP boot framebuffer preview (synthetic guest only)
         run: |
