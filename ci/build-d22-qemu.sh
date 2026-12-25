@@ -580,6 +580,15 @@ if old in xnu:
     xnu = xnu.replace(old, new, 1)
 elif new not in xnu:
     raise SystemExit("Could not find the unbounded XNU Mach-O scan to harden")
+# The real D22 kernel starts on a 64 KiB boundary. Rounding the trustcache
+# address UP can place it inside xnu.kernel (CI run 332). Round DOWN instead.
+old_tc = "    tcaddr = align64(rom_base - tcsize - 0x4000);"
+new_tc = """    /* The cache precedes the kernel. Round down to preserve that gap. */
+    tcaddr = align64low(rom_base - tcsize - 0x4000);"""
+if old_tc in xnu:
+    xnu = xnu.replace(old_tc, new_tc, 1)
+elif new_tc not in xnu:
+    raise SystemExit("Could not locate D22 trustcache placement")
 xnu_path.write_text(xnu)
 
 machine = machine_path.read_text()
