@@ -112,10 +112,23 @@ calls = marker + """
         arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io");
     apple_pmgr_create(pmgr_parent,
         arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io/pmgr"));
-    XNUDTNode *pmgr_mini =
-        arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io/pmgr_mini");
+    /* The pinned path lookup exits(1) when a node is missing, so only
+     * use it for required nodes. Inspect direct children for an optional
+     * pmgr_mini, preserving the exact arm-io parent address translation. */
+    XNUDTNode *pmgr_mini = NULL;
+    for (GList *pmgr_child_link = pmgr_parent->children; pmgr_child_link;
+         pmgr_child_link = pmgr_child_link->next) {
+        XNUDTNode *pmgr_child = pmgr_child_link->data;
+        XNUDTProp *pmgr_child_name = arm_get_xnu_devicetree_prop(pmgr_child, "name");
+        if (pmgr_child_name && pmgr_child_name->length == sizeof("pmgr_mini") &&
+            !memcmp(pmgr_child_name->value, "pmgr_mini", sizeof("pmgr_mini"))) {
+            pmgr_mini = pmgr_child;
+            break;
+        }
+    }
     if (pmgr_mini != NULL) {
         apple_pmgr_create(pmgr_parent, pmgr_mini);
+        fprintf(stderr, "D22: optional pmgr_mini node mapped\\n");
     } else {
         fprintf(stderr, "D22: optional pmgr_mini node not present\\n");
     }"""

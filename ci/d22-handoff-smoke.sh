@@ -113,6 +113,14 @@ if [[ "$status" -eq 139 ]]; then
     echo "WARNING: QEMU segfaulted after the synthetic loader marker; post-loader initialization needs diagnosis." >&2
 fi
 echo "ASTERION_D22_SYNTHETIC_KERNEL_HANDOFF_MARKER_SEEN"
+# The real static D22 device tree has no pmgr_mini. Other compatible trees
+# may have a direct child. Either way optional lookup must not abort QEMU.
+if ! grep -Eq 'D22: optional pmgr_mini node (not present|mapped)' "$WORK/d22-handoff.stdout"; then
+    echo "D22 optional PMGR node was not handled safely." >&2
+    exit 1
+fi
+echo "ASTERION_D22_OPTIONAL_PMGR_LOOKUP_TESTED"
+
 
 # A separate unpaused run proves the guest executes LSE atomics and MSR PAN.
 # The only route to the WFI at +0x40 passes both result checks and PAN toggles.
