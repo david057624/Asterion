@@ -440,7 +440,9 @@ DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node)
      * bridge-reg-index. Back mandatory virtual bridge registers with
      * ordinary readable/writable state reset to zero; actual physical
      * fabric QoS, arbitration and training are not modeled. An optional
-     * bridge is mapped only if firmware supplies its initialization data. */
+     * bridge may lack boot-time tunables but still has physical registers
+     * in the DT reg table. Map its aperture independently of the presence
+     * of bridge-settings; do not synthesize optional tuning data. */
     bridges = arm_get_xnu_devicetree_prop(node, "#bridges");
     bridge_index = arm_get_xnu_devicetree_prop(node, "bridge-reg-index");
     optional = arm_get_xnu_devicetree_prop(node, "optional-bridge-mask");
@@ -454,9 +456,11 @@ DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node)
                 char property[32];
                 bridge_windows[start + bridge] = true;
                 g_snprintf(property, sizeof(property), "bridge-settings-%u", bridge);
-                if (!(optional_mask & (1u << bridge)) ||
-                    arm_get_xnu_devicetree_prop(node, property)) {
-                    used[start + bridge] = true;
+                used[start + bridge] = true;
+                if ((optional_mask & (1u << bridge)) &&
+                    !arm_get_xnu_devicetree_prop(node, property)) {
+                    fprintf(stderr, "D22 PMGR optional bridge %u mapped without tunables\n",
+                            bridge);
                 }
             }
         } else {
