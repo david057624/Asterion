@@ -20,8 +20,9 @@ NVRAM="$WORK/nvram-proxy"
 LOG="$WORK/d22-handoff.log"
 
 # A tiny, structurally valid ARM64 Mach-O with one executable segment and a
-# ARMv8.1 LSE atomic self-test. A success-only WFI executes if LDADD and CASAL
-# update memory correctly. This tests the loader and real D22 device tree;
+# ARMv8.1 LSE/PAN self-test. A success-only WFI executes if LDADD and CASAL
+# update memory correctly and both MSR PAN instructions complete. This tests
+# the loader and real D22 device tree;
 # it is deliberately NOT an Apple kernel and cannot boot iOS.
 python3 - "$KERNEL" "$RAMDISK" "$TRUSTCACHE" "$NVRAM" <<'PY'
 import struct
@@ -35,22 +36,24 @@ vmaddr = 0xFFFFFFF007004000
 entry = vmaddr
 segment_size = 0x1000
 file_offset = 0x1000
-# In-memory data at +0x40 is initially zero. On successful atomics we
-# branch to the WFI at +0x38; failures branch to a separate infinite loop.
-code = struct.pack("<17I",
-    0x10000201,  # adr x1, data (+0x40)
+# In-memory data at +0x48 is initially zero. On successful atomics and PAN
+# toggles we branch to the WFI at +0x40; failures branch to a separate loop.
+code = struct.pack("<19I",
+    0x10000241,  # adr x1, data (+0x48)
     0x52800020,  # mov w0, #1
     0xb8200022,  # ldadd w0, w2, [x1]
     0xb9400023,  # ldr w3, [x1]
     0x7100047f,  # cmp w3, #1
-    0x54000141,  # b.ne fail (+0x3c)
-    0x35000122,  # cbnz w2, fail
+    0x54000181,  # b.ne fail (+0x44)
+    0x35000162,  # cbnz w2, fail
     0x52800024,  # mov w4, #1
     0x528000e5,  # mov w5, #7
     0x88e4fc25,  # casal w4, w5, [x1]
     0xb9400023,  # ldr w3, [x1]
     0x71001c7f,  # cmp w3, #7
-    0x54000061,  # b.ne fail
+    0x540000a1,  # b.ne fail
+    0xd500419f,  # msr PAN, #1
+    0xd500409f,  # msr PAN, #0
     0x14000001,  # b pass
     0xd503207f,  # pass: wfi
     0x14000000,  # fail: b fail
@@ -107,14 +110,14 @@ if [[ "$status" -eq 139 ]]; then
 fi
 echo "ASTERION_D22_SYNTHETIC_KERNEL_HANDOFF_MARKER_SEEN"
 
-# A separate unpaused run proves the translated guest executes LSE atomics.
-# The only route to the WFI at +0x38 is through both result checks.
+# A separate unpaused run proves the guest executes LSE atomics and MSR PAN.
+# The only route to the WFI at +0x40 passes both result checks and PAN toggles.
 synthetic_base="$(sed -n 's/^\[\*\] kernel phy base: \(0x[[:xdigit:]]*\)$/\1/p' "$WORK/d22-handoff.stdout")"
 [[ "$synthetic_base" =~ ^0x[[:xdigit:]]+$ ]] || {
     echo "Could not identify synthetic guest physical entrypoint." >&2
     exit 1
 }
-printf -v pass_pc '0x%016x' "$((synthetic_base + 0x38))"
+printf -v pass_pc '0x%016x' "$((synthetic_base + 0x40))"
 synthetic_trace="$WORK/d22-synthetic-execution.trace"
 set +e
 timeout --signal=TERM --kill-after=3s 8s "$QEMU" \
@@ -129,11 +132,12 @@ set -e
 cat "$WORK/d22-synthetic-execution.stdout"
 if [[ "$synthetic_status" -ne 124 && "$synthetic_status" -ne 137 ]] ||
    ! grep -Fiq "${pass_pc}:" "$synthetic_trace"; then
-    echo "D22 LSE execution regression: guest did not reach the success WFI." >&2
+    echo "D22 LSE/PAN execution regression: guest did not reach the success WFI." >&2
     cat "$synthetic_trace" || true
     exit 1
 fi
 echo "ASTERION_D22_LSE_ATOMICS_EXECUTED"
+echo "ASTERION_D22_PAN_INSTRUCTIONS_EXECUTED"
 
 
 # Capture a symbolized backtrace for the post-loader crash. This is diagnostic
@@ -215,6 +219,14 @@ if [[ -n "$REAL_KERNEL" ]]; then
     set -e
     cat "$execution_log"
     echo "D22 genuine XNU execution exit: $execution_status (timeout is not a boot)"
+    if [[ -s "$WORK/d22-real-kernel-execution.serial" ]]; then
+        echo "D22 genuine guest serial (last 80 lines):"
+        tail -n 80 "$WORK/d22-real-kernel-execution.serial"
+        echo "ASTERION_D22_REAL_KERNEL_SERIAL_OBSERVED"
+    else
+        echo "D22 genuine guest serial is still empty."
+    fi
+
     # Match the Mach-O entrypoint mapped into guest physical memory, rather
     # than interpreting the host's loader marker as guest execution.
     python3 - "$execution_log" "$execution_trace" <<'PYTHON'
