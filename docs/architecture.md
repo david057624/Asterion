@@ -8,9 +8,9 @@
 - `device_tree`: standard flattened device-tree (FDT/DTB) parser.
 - `apple_device_tree`: Apple-native flattened device-tree parser.
 - `a11-dtb-inspect`: developer CLI that reports the actual iPhone X board's device-tree nodes, registers, ranges and raw interrupts.
-- `boot`: launches the existing HakiOS guest on QEMU's generic ARM64 `virt` machine.
+- `qemu/run-d22.sh`: launches the experimental D22 QEMU machine with explicitly supplied firmware inputs.
 
-The current guest booting iOS does not mean Asterion emulates an iPhone. The `virt` machine provides generic QEMU devices rather than Apple's A11 platform.
+The previous generic ARM64 guest path has been removed. Asterion has not yet booted a genuine iOS kernel on D22.
 
 ## Candidate Apple hardware backend
 
@@ -36,7 +36,7 @@ The full Apple-platform backend must be implemented and tested in a separate QEM
 
 ## Development strategy
 
-- Preserve HakiOS on generic QEMU `virt` as the working fallback and regression control.
+- Keep all boot work on the native D22/T8015 machine; do not reintroduce a generic ARM64 guest as an iPhone substitute.
 - Build the pinned D22 QEMU baseline in isolation; do not replace the installed QEMU or copy third-party source into Asterion before reviewing its per-file licence obligations.
 - Use the actual D22 iOS 16.5 device-tree inventory and boot logs to drive implementation. Do not guess register addresses or silently map unknown hardware to virtio.
 - Keep every device model behind tests for reset values, reads/writes, interrupts, timers, DMA and guest-visible behaviour.
