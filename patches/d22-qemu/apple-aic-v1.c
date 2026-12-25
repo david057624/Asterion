@@ -481,15 +481,18 @@ void apple_aic_fast_ipi_clear(unsigned cpu)
 }
 
 /*
- * A11 implements only SYS_APL_IPI_RR_GLOBAL_EL1. RR_GLOBAL encodes target
- * Aff0 in bits 3:0, Aff2 in bits 20:16, and request type in bits 29:28.
+ * T8015 implements only SYS_APL_IPI_RR_GLOBAL_EL1. The request's CPU
+ * field is Aff0[7:0] and cluster field is Aff1[23:16], not Aff2.
+ * T8015 has flat logical CPU IDs 0..5 (Aff1 is zero on all six cores),
+ * even though the Monsoon cores expose MPIDR Aff2=1. Keep that hardware
+ * topology separate from fast IPI routing. Request type is bits 29:28.
  * Deferred delivery uses the global reference-clock countdown register.
  */
 void apple_aic_fast_ipi_request(uint64_t request)
 {
-    /* RR_GLOBAL target fields: Aff0[3:0], Aff2[20:16], type[29:28]. */
-    unsigned target_cpu = request & 0x0f;
-    unsigned target_cluster = (request >> 16) & 0x1f;
+    /* T8015 RR_GLOBAL target fields: Aff0[7:0], Aff1[23:16], type[29:28]. */
+    unsigned target_cpu = request & 0xff;
+    unsigned target_cluster = (request >> 16) & 0xff;
     unsigned request_type = (request >> 28) & 0x3;
     unsigned cpu;
 
@@ -500,10 +503,10 @@ void apple_aic_fast_ipi_request(uint64_t request)
     for (cpu = 0; cpu < t8015_aic->cpus_cnt; cpu++) {
         uint64_t mpidr = t8015_aic->cpu_mpidr[cpu];
         unsigned aff0 = mpidr & 0xff;
-        unsigned aff2 = (mpidr >> 16) & 0xff;
+        unsigned aff1 = (mpidr >> 8) & 0xff;
         uint64_t delay_ns;
 
-        if (aff0 != target_cpu || aff2 != target_cluster) {
+        if (aff0 != target_cpu || aff1 != target_cluster) {
             continue;
         }
 

@@ -37,6 +37,7 @@ jobs:
               - 'ci/d22-cpu-start-smoke.sh'
               - 'ci/d22-fiq-overlap-smoke.py'
               - 'ci/d22-fast-ipi-smoke.py'
+              - 'ci/d22-fast-ipi-affinity-smoke.py'
               - 'ci/d22-restore-smoke.sh'
               - 'tools/d22-restore-range.py'
               - 'tools/d22-restore-report.py'
@@ -287,6 +288,36 @@ jobs:
             "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
             "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
             "$work"
+
+      - name: Verify T8015 fast-IPI flat CPU targets and invalid aliases (synthetic)
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/d22-handoff/fast-ipi-affinity"
+          work="$(mktemp -d "$RUNNER_TEMP/d22-fast-ipi-affinity-work.XXXXXX")"
+          mkdir -p "$logs" "$work"
+          retain_affinity_logs() {
+            for case in literal4 literal5 reciprocal4 reciprocal5 invalid4 invalid-low8; do
+              for name in result.json host.stdout guest.trace; do
+                if [[ -f "$work/$case/$name" ]]; then
+                  cp "$work/$case/$name" "$logs/$case-$name"
+                fi
+              done
+            done
+          }
+          trap retain_affinity_logs EXIT
+          python3 ci/d22-fast-ipi-affinity-smoke.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
+            "$work"
+          python3 - "$work" <<'PY'
+          import json, sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          for case in ("literal4", "literal5", "reciprocal4", "reciprocal5", "invalid4", "invalid-low8"):
+              r = json.loads((p / case / "result.json").read_text())
+              assert r["case"] == case and r["actual_guest_target_verified"] is True
+              assert not r["old_wrong_target_behavior_reproduced"] and not r["failure_pcs"] and r["pass_pcs"]
+          PY
 
       - name: Verify opt-in D22 guest-RAM scanout and disabled defaults (synthetic)
         run: |
