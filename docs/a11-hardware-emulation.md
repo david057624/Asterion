@@ -4,7 +4,7 @@
 
 Develop an experimental QEMU machine that behaves like an iPhone X (iPhone10,3; D22/D22AP; Apple A11/T8015) closely enough to boot iOS and support meaningful hardware and jailbreak research.
 
-This is a separate emulator backend. The existing HakiOS-on-QEMU-virt path remains the known-working fallback and must not be overwritten.
+This is the sole iPhone X boot backend. The former generic ARM64 guest path has been removed.
 
 “Looks like an iPhone” is not sufficient. The emulator must implement the platform contracts that iOS and low-level tools actually use. A jailbreak action must remain disabled until the relevant boot and USB/DFU behaviours are demonstrated by tests.
 
@@ -141,7 +141,7 @@ The pinned D22 QEMU machine currently takes paths for a kernelcache, device tree
 
 That is useful for kernel and driver bring-up, but it bypasses the immutable A11 BootROM and the normal iBoot/DFU stages. It therefore cannot exercise checkm8's BootROM vulnerability, and it cannot be described as an iPhone X booting through Apple's real secure-boot chain. The next boot work must add a separate early-boot/USB-DFU path rather than disguising this direct kernel loader as BootROM emulation.
 
-The CI build now retains the compiled experimental D22 QEMU binary, runtime-library report and an explicit capability/limitation note in its workflow artifact. This makes it possible to test the machine independently of the existing HakiOS fallback, but the artifact is still a developer build, not an end-user iPhone emulator.
+The CI build now retains the compiled experimental D22 QEMU binary, runtime-library report and an explicit capability/limitation note in its workflow artifact. This makes it possible to test the machine independently of the removed generic ARM64 guest, but the artifact is still a developer build, not an end-user iPhone emulator.
 
 ## Jailbreak acceptance requirements
 
@@ -158,7 +158,7 @@ A successful USB handshake is not proof that the immutable BootROM behaviour is 
 ## Milestones
 
 ### M0 — Verify the real D22 hardware inventory
-- Keep the existing HakiOS boot path unchanged.
+- Keep boot work focused on the native D22/T8015 machine.
 - Complete the CI run that extracts the iOS 16.5 D22 device tree and produces the inventory.
 - Decode interrupt-controller-specific cells and identify device-tree nodes with register ranges.
 - Map each required node to an existing QEMU model, a partial model, or a missing model.
@@ -213,4 +213,4 @@ A successful USB handshake is not proof that the immutable BootROM behaviour is 
 - Never commit Apple firmware, ROMs, keys, tickets, certificates or private device data. Firmware remains user-supplied.
 - Review GPL and per-file licensing before copying code from D22 QEMU, Inferno or upstream QEMU. Asterion's MIT licence does not override their licences.
 - Never describe a stubbed SEP, BootROM, USB controller or display as hardware-accurate.
-- Do not replace or delete the working HakiOS instance data during development.
+- Do not introduce a generic ARM64 guest as a substitute for the D22/T8015 target.
