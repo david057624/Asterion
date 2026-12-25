@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      ans_discovery:
+        description: "Observe cold ANS registers using stock restore assets (no firmware or disk)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -16,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       d22: ${{ steps.filter.outputs.d22 }}
+      ans_discovery: ${{ steps.filter.outputs.ans_discovery }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -32,6 +39,11 @@ jobs:
               - 'ci/d22-bootfb-preview-smoke.py'
               - 'ci/d22-storage-qtest.py'
               - 'ci/d22-storage-dt-check.py'
+              - 'ci/d22-ans-discovery.py'
+              - 'ci/d22-ans-discovery-gates.py'
+              - 'tests/test-t8015-ans-discovery.c'
+              - 'tests/test_d22_ans_discovery.py'
+              - 'docs/d22-ans-discovery.md'
               - 'tests/test-t8015-storage.c'
               - 'ci/d22-cpu-start-fixture.py'
               - 'ci/d22-cpu-start-smoke.sh'
@@ -65,6 +77,16 @@ jobs:
               - 'patches/d22-qemu/**'
               - 'docs/a11-hardware-emulation.md'
               - '.github/workflows/ci.yml'
+            ans_discovery:
+              - 'patches/d22-qemu/apple-t8015-ans-discovery.c'
+              - 'patches/d22-qemu/apple-t8015-ans-discovery.h'
+              - 'patches/d22-qemu/t8015-ans-discovery-core.c'
+              - 'patches/d22-qemu/t8015-ans-discovery-core.h'
+              - 'patches/d22-qemu/install-ans-discovery.py'
+              - 'ci/d22-ans-discovery.py'
+              - 'ci/d22-ans-discovery-gates.py'
+              - 'tests/test-t8015-ans-discovery.c'
+              - 'tests/test_d22_ans_discovery.py'
 
   check-windows:
     runs-on: windows-latest
@@ -385,6 +407,21 @@ jobs:
             "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
             "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" | tee "$logs/qtest.txt"
 
+      - name: Verify closed-by-default cold ANS discovery policy (no guest execution)
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/d22-handoff/ans-discovery"
+          mkdir -p "$logs"
+          cc -std=c11 -O2 -g -Wall -Wextra -Werror -Wconversion -Wshadow \
+            -Wstrict-prototypes -Wmissing-prototypes -I patches/d22-qemu \
+            patches/d22-qemu/t8015-ans-discovery-core.c tests/test-t8015-ans-discovery.c \
+            -o "$RUNNER_TEMP/test-t8015-ans-discovery"
+          "$RUNNER_TEMP/test-t8015-ans-discovery" | tee "$logs/core.txt"
+          python3 -B tests/test_d22_ans_discovery.py 2>&1 | tee "$logs/classifier.txt"
+          python3 -B ci/d22-ans-discovery-gates.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" | tee "$logs/negative-gates.txt"
+
       - name: Verify private Unix-QMP boot framebuffer preview (synthetic guest only)
         run: |
           set -euo pipefail
@@ -494,6 +531,22 @@ jobs:
             "$RUNNER_TEMP/d22-restore-log" \
             "$GITHUB_WORKSPACE/firmware-artifact/restore-inputs.json"
 
+      - name: Optional cold ANS discovery against genuine stock restore inputs
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.ans_discovery) || (github.event_name == 'push' && needs.detect-changes.outputs.ans_discovery == 'true') }}
+        run: |
+          set -euo pipefail
+          # Independent restore job: prove the compiled negative gates on
+          # this exact binary and DT before the optional actual guest run.
+          python3 -B ci/d22-ans-discovery-gates.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin"
+          python3 -B ci/d22-ans-discovery.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
+            "$GITHUB_WORKSPACE/firmware-artifact/kernelcache.arm64" \
+            "$RUNNER_TEMP/d22-restore-prepared" \
+            "$RUNNER_TEMP/d22-ans-discovery.json" --seconds 180
+
       - name: Summarize genuine restore evidence (not normal iOS boot)
         if: always()
         run: |
@@ -531,6 +584,7 @@ jobs:
             ${{ runner.temp }}/d22-restore-log/restore.stdout
             ${{ runner.temp }}/d22-restore-log/restore.trace
             ${{ runner.temp }}/d22-restore-log/restore-milestones.json
+            ${{ runner.temp }}/d22-ans-discovery.json
           if-no-files-found: warn
           retention-days: 14
 
