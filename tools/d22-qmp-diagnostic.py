@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Bound a QEMU guest probe and translate a reported ARM kernel fault.
 
-QMP uses the emulator's stdio, so no listening socket is required. Only the
-emulated CPU's reported fault address is translated; no guest memory is
-modified. Exit 124 means a deliberately bounded diagnostic, not a boot.
+QMP uses the emulator's stdio, so no listening socket is required. Translate
+the emulated CPU's reported fault address and snapshot registers on timeout;
+no guest memory is modified. Exit 124 means a bounded diagnostic, not boot.
 """
 from __future__ import annotations
 
@@ -111,6 +111,10 @@ def run(command, serial: Path, host_path: Path, seconds: int) -> int:
             else:
                 bounded = True
                 log("D22 bounded diagnostic time elapsed")
+                qmp("stop")
+                snapshot = qmp("human-monitor-command",
+                               {"command-line": "info registers -a"})
+                log("D22 guest CPU snapshot:\n" + str(snapshot).strip())
         except (RuntimeError, OSError, ValueError) as exc:
             log(f"D22 QMP diagnostic unavailable: {exc}")
             # Keep the original bounded boot test useful if QMP only fails

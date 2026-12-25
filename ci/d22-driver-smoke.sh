@@ -44,6 +44,21 @@ def test_window(address):
 test_window(0x2320801e8)  # UART0, window 0
 test_window(0x235280058)  # SPMI, window 1
 
+# The real T8015 driver polls this specific unlisted power-state register
+# after writing target 0xf. Reset remains off; actual follows target.
+address = 0x232080240
+emit(0xd2800001 | ((address & 0xffff) << 5),
+     0xf2a00001 | (((address >> 16) & 0xffff) << 5),
+     0xf2c00001 | (((address >> 32) & 0xffff) << 5),
+     0xb9400022, 0x53001c42)
+assert_equal(0)
+emit(0x528001e3, 0xb9000023, 0xb9400022, 0x53001c42)
+assert_equal(0xff)
+emit(0x52800083, 0xb9000023, 0xb9400022, 0x53001c42)
+assert_equal(0x44)
+emit(0xb900003f, 0xb9400022, 0x53001c42)
+assert_equal(0)
+
 def test_bridge(address):
     emit(0xd2800001 | ((address & 0xffff) << 5),
          0xf2a00001 | (((address >> 16) & 0xffff) << 5),
@@ -116,6 +131,7 @@ echo "ASTERION_D22_PMGR_TWO_WINDOWS_TESTED"
 echo "ASTERION_D22_PMGR_BRIDGE_MMIO_TESTED"
 echo "ASTERION_D22_PMGR_AUX_MMIO_TESTED"
 echo "ASTERION_D22_PMGR_AUX_64BIT_TESTED"
+echo "ASTERION_D22_PMGR_AUX_POWER_STATE_TESTED"
 
 DEV_DTB="$WORK/d22-virtual-nonce.dtb"
 python3 "$REPO/tools/d22-virtual-boot-context.py" "$DTB" --output "$DEV_DTB" --virtual-bridges --virtual-fixed-opp
@@ -173,4 +189,7 @@ if grep -Eq 'voltage-states(1|5) not found' "$serial"; then
     echo "D22 virtual fixed CPU operating-point initialization regressed." >&2
     exit 1
 fi
+grep -Fq 'ApplePMGR: mcx-fast-pcpu-frequency set to 1500 MHz' "$serial" ||
+    { echo "D22 fixed CPU period was not decoded as 1500 MHz" >&2; exit 1; }
+echo "ASTERION_D22_PMGR_FIXED_CLOCK_DECODED"
 echo "Development guest probe completed; iOS userspace NOT verified."

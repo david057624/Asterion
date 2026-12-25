@@ -37,11 +37,15 @@ OBJECT_DECLARE_SIMPLE_TYPE(ApplePMGRState, APPLE_T8015_PMGR)
 #define PMGR_PS_CLKGATE   0x04u
 #define PMGR_PS_PWRGATE   0x00u
 
+#define PMGR_REG_POWER_ACTIVE 1
+#define PMGR_REG_POWER_OFF    2
+#define T8015_PMGR_AUX_PS_OFFSET 0x80240
+
 struct ApplePMGRState {
     SysBusDevice parent_obj;
     MemoryRegion iomem;
     uint32_t *registers;
-    bool *power_state_register;
+    uint8_t *power_state_register;
     uint64_t size;
     unsigned register_count;
     bool auxiliary;
@@ -155,7 +159,7 @@ static void apple_pmgr_reset(DeviceState *dev)
 
     memset(s->registers, 0, s->register_count * sizeof(uint32_t));
     for (index = 0; index < s->register_count; index++) {
-        if (s->power_state_register[index]) {
+        if (s->power_state_register[index] == PMGR_REG_POWER_ACTIVE) {
             s->registers[index] =
                 (PMGR_PS_ACTIVE << 4) | PMGR_PS_ACTIVE;
         }
@@ -227,7 +231,7 @@ static void apple_pmgr_mark_power_domains(ApplePMGRState *s, XNUDTNode *node)
         }
 
         index = offset >> 2;
-        s->power_state_register[index] = true;
+        s->power_state_register[index] = PMGR_REG_POWER_ACTIVE;
         s->registers[index] = (PMGR_PS_ACTIVE << 4) | PMGR_PS_ACTIVE;
     }
 }
@@ -280,7 +284,7 @@ static unsigned apple_pmgr_mark_packed_domains(ApplePMGRState *s,
         if (!s->power_state_register[index]) {
             count++;
         }
-        s->power_state_register[index] = true;
+        s->power_state_register[index] = PMGR_REG_POWER_ACTIVE;
         s->registers[index] = (PMGR_PS_ACTIVE << 4) | PMGR_PS_ACTIVE;
     }
     return count;
@@ -307,13 +311,29 @@ static DeviceState *apple_pmgr_create_region(hwaddr soc_base, XNUDTNode *node,
     s->register_count = size / sizeof(uint32_t);
     s->auxiliary = auxiliary;
     s->registers = g_new0(uint32_t, s->register_count);
-    s->power_state_register = g_new0(bool, s->register_count);
+    s->power_state_register = g_new0(uint8_t, s->register_count);
     memory_region_set_size(&s->iomem, size);
     if (!auxiliary) {
         if (window == 0) {
             apple_pmgr_mark_power_domains(s, node);
         }
         domains = apple_pmgr_mark_packed_domains(s, groups, devices, window);
+        /*
+         * This T8015-specific hardware power-state register is outside
+         * the packed devices table. Genuine XNU writes target 0xf at
+         * 0x232080240 and waits until bits [7:4] match [3:0]. The trace
+         * showed reads stuck at 0xf. Do not infer semantics for other
+         * unclassified registers; model only this confirmed handshake.
+         * Keep the observed virtual reset value (off) until requested.
+         */
+        if (window == 0 && offset == 0x32000000 &&
+            size >= T8015_PMGR_AUX_PS_OFFSET + 4) {
+            unsigned index = T8015_PMGR_AUX_PS_OFFSET / 4;
+            if (!s->power_state_register[index]) {
+                s->power_state_register[index] = PMGR_REG_POWER_OFF;
+                fprintf(stderr, "D22 PMGR auxiliary power-state register enabled\n");
+            }
+        }
     }
 
     bus = SYS_BUS_DEVICE(dev);

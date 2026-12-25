@@ -155,19 +155,26 @@ def virtual_context(source: bytes, nonce: bytes, *, virtual_bridges: bool = Fals
             domains = pmgr_value(b"perf-domains")
             if len(domains) % 28:
                 raise ValueError("invalid D22 performance-domain descriptors")
-            names = {domains[i]: domains[i+12:i+28].split(b"\0", 1)[0]
+            names = {domains[i]: (domains[i+2], domains[i+12:i+28].split(b"\0", 1)[0])
                      for i in range(0, len(domains), 28)
                      if domains[i] in (1, 5)}
-            if names != {1: b"ECPU", 5: b"PCPU"}:
+            if names != {1: (1, b"ECPU"), 5: (1, b"PCPU")}:
                 raise ValueError("unexpected virtual CPU performance-domain topology")
             mhz, = struct.unpack("<I", pmgr_value(b"mcx-fast-pcpu-frequency"))
             if not 100 <= mhz <= 4000:
                 raise ValueError("unexpected static CPU clock hint")
+            # Type-1 CPU domains use a Q16 nanosecond period, not hertz.
+            # XNU's T8015 PMGR parser decodes MHz as 65536000 / period.
+            # The previous hertz encoding rounded to 0 MHz and caused
+            # the genuine pFreqMHz > 0 assertion.
+            period = 65_536_000 // mhz
+            if 65_536_000 // period != mhz:
+                raise ValueError("unrepresentable virtual CPU clock hint")
             for domain in (1, 5):
                 key = f"voltage-states{domain}".encode("ascii")
                 if key in pmgr:
                     raise ValueError("refusing to replace existing voltage-state data")
-                value = struct.pack("<II", mhz * 1_000_000, 1000)
+                value = struct.pack("<II", period, 1000)
                 records.append(PROPERTY.pack(key, len(value)) + value)
         struct.pack_into("<I", data, start, nprops + len(records))
         insertions.append((insertion, b"".join(records)))

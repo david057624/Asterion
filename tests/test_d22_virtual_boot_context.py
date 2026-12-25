@@ -61,8 +61,8 @@ class VirtualContextTests(unittest.TestCase):
                         (b"optional-bridge-mask", struct.pack("<I", 0x800)),
                         (b"reg", b"".join(struct.pack("<QQ", i * 0x1000, 0x1000)
                                          for i in range(32))),
-                        (b"perf-domains", bytes([1])+bytes(11)+b"ECPU"+bytes(12)+
-                                           bytes([5])+bytes(11)+b"PCPU"+bytes(12)),
+                        (b"perf-domains", bytes([1,1,1,2])+bytes(8)+b"ECPU"+bytes(12)+
+                                           bytes([5,1,1,5])+bytes(8)+b"PCPU"+bytes(12)),
                         (b"mcx-fast-pcpu-frequency", struct.pack("<I", 1500))]
         def whole(extra=(), nonce=bytes(8), manifest=()):
             p = list(chosen)
@@ -81,7 +81,8 @@ class VirtualContextTests(unittest.TestCase):
         self.assertNotIn(b"bridge-settings-11", result)
         fixed = module.virtual_context(base, nonce, virtual_bridges=True,
                                        virtual_fixed_opp=True)
-        opp = struct.pack("<II", 1500000000, 1000)
+        opp = struct.pack("<II", 43690, 1000)
+        self.assertEqual(65_536_000 // 43690, 1500)
         self.assertEqual(fixed, whole(entries + [(b"voltage-states1", opp),
                                       (b"voltage-states5", opp)], nonce,
                                       [(b"BNCH", hashlib.sha384(nonce).digest())]))
