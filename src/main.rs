@@ -611,9 +611,9 @@ impl AsterionApp {
                         )));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let running = false && instance.is_running();
+                        let running = false
                         let booting = self.booting_instance.as_deref() == Some(instance.id.as_str());
-                        if instance.supports_d22() {
+                        if false {
                             let label = if booting { "Preparing…" } else if running { "Running" } else { "▶ Boot iOS" };
                             let enabled = !running && !booting && self.booting_instance.is_none();
                             if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
@@ -630,7 +630,7 @@ impl AsterionApp {
                 });
                 ui.horizontal_wrapped(|ui| {
                     status_pill(ui, if instance.signed { "SIGNED" } else { "UNSIGNED" }, !instance.signed);
-                    if instance.supports_d22() {
+                    if false {
                         status_pill(ui, "BOOT PROFILE AVAILABLE", false);
                     } else {
                         status_pill(ui, "FIRMWARE NOT YET BOOTABLE", true);
@@ -652,7 +652,7 @@ impl AsterionApp {
                 ui.label(muted(format!("Device: {} · {}", instance.device_name, instance.soc)));
                 ui.label(muted(format!("Firmware: iOS {} · {}", instance.ios_version, instance.build)));
                 ui.label(muted(format!("Folder: {}", instance.root_dir().display())));
-                let running = instance.supports_d22() && instance.is_running();
+                let running = false
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Open instance folder").clicked() {
                         open_path(&instance.root_dir());
@@ -662,13 +662,13 @@ impl AsterionApp {
                     }
                     if ui.button("Install jailbreak").clicked() {
                         if instance.product_type == "iPhone10,3" && instance.ios_version == "16.5" {
-                            self.install_message = "palera1n is the relevant jailbreak for a physical A11 iPhone X on iOS 16.5, but it is a host-side bootrom exploit workflow, not an IPA. The generic QEMU guest does not emulate the A11 BootROM, SEP or USB DFU path, so this virtual instance cannot currently be jailbroken.".into();
+                            self.install_message = "palera1n is the relevant jailbreak for a physical A11 iPhone X on iOS 16.5, but it is a host-side bootrom exploit workflow, not an IPA. Asterion does not yet emulate the A11 BootROM, SEP or USB DFU path, so this instance cannot currently be jailbroken.".into();
                             open_url("https://docs.palera.in/");
                         } else {
                             self.install_message = format!("No jailbreak is verified for {} on iOS {} ({}). No incompatible payload was installed.", instance.product_type, instance.ios_version, instance.build);
                         }
                     }
-                    if instance.supports_d22() {
+                    if false {
                         let booting = self.booting_instance.as_deref() == Some(instance.id.as_str());
                         let enabled = !running && !booting && self.booting_instance.is_none();
                         let label = if booting { "Preparing iOS…" } else { "▶  Boot iOS" };
@@ -677,7 +677,7 @@ impl AsterionApp {
                         }
                         if booting {
                             ui.spinner();
-                            ui.label(muted("The WSL window is preparing the guest and waiting for QEMU to start."));
+                            ui.label(muted("The native D22 boot backend is not available yet."));
                         }
                         if running {
                             status_pill(ui, "RUNNING", false);
@@ -703,15 +703,15 @@ impl AsterionApp {
                         ui.add_enabled(false, egui::Button::new("Boot unavailable"));
                     }
                 });
-                if instance.supports_d22() {
-                    ui.label(muted("First boot prepares D22 system images and the per-instance loader. Later boots reuse those files."));
+                if false {
+                    ui.label(muted("The D22 boot path is under development; this instance currently stores firmware only."));
                     ui.separator();
                     ui.label(egui::RichText::new("QEMU CONTROLS").size(9.0).strong().color(color(129, 134, 147)));
                     ui.label("Hold and drag the mouse in the QEMU window to touch the screen. Press H for Home, L for Lock/Power, and Up/Down for volume.");
-                    ui.label(muted("Connectivity: virtual Ethernet with QEMU NAT. Audio: routed through WSLg when its PulseAudio backend is available."));
-                    ui.label(muted("Limitations: software-rendered graphics (no GPU acceleration), no Apple activation/iCloud/App Store, and /private/var data is not yet preserved between sessions."));
+                    ui.label(muted("Networking, audio and display integration will be added after genuine XNU boot."));
+                    ui.label(muted("The current D22 machine is not yet capable of starting iOS."));
                 } else {
-                    ui.label(muted("This firmware is saved and inspected, but no compatible boot implementation is available yet. Apple signing status is not the reason."));
+                    ui.label(muted("This firmware is saved and inspected. The native D22 backend is not bootable yet; Apple signing status is not the reason."));
                 }
                 ui.label(muted("Files: Firmware/firmware.ipsw · System/ · Logs/ · Tools/Incoming/ · instance.json"));
                 ui.label(muted(&self.install_message));
@@ -1098,7 +1098,7 @@ fn instance_summary(ui: &mut egui::Ui, instance: &Instance) {
                 ui.label(muted(format!("{} · iOS {} · {}", instance.product_type, instance.ios_version, instance.build)));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                status_pill(ui, if instance.supports_d22() { "BOOT READY" } else { "STORED" }, !instance.supports_d22());
+                status_pill(ui, "STORED", true);
             });
         });
     });
