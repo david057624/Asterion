@@ -1,0 +1,58 @@
+name: D22 host optimization A/B diagnostic (not a boot gate)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/d22-optimization-compare.yml'
+      - 'ci/d22-optimization-compare.sh'
+      - 'ci/d22-optimization-flags.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: d22-host-optimization-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  paired-compare:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install identical host build and runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            build-essential pkg-config python3 python3-venv meson ninja-build \
+            libglib2.0-dev libpixman-1-dev libfdt-dev libaio-dev \
+            zlib1g-dev libbz2-dev liblzo2-dev libsnappy-dev libzstd-dev \
+            libfdt1 gdb curl time
+          python3 -m venv .venv
+          .venv/bin/pip install lzfse
+      - name: Build and run paired O0/O2 regression and genuine restore observations
+        run: |
+          bash -n ci/d22-optimization-compare.sh
+          bash ci/d22-optimization-compare.sh
+      - name: Upload only optimization diagnostics (no raw firmware or executable)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: asterion-d22-host-optimization-diagnostic
+          path: ${{ runner.temp }}/d22-optimization-diagnostics/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Summarize paired experiment
+        if: always()
+        run: |
+          report="$RUNNER_TEMP/d22-optimization-diagnostics/comparison.json"
+          if [[ -f "$report" ]]; then
+            echo '## Host optimization comparison (not normal iOS boot)' >> "$GITHUB_STEP_SUMMARY"
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Comparison incomplete: inspect build and regression diagnostics.' >> "$GITHUB_STEP_SUMMARY"
+          fi

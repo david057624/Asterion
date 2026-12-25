@@ -9,6 +9,13 @@ readonly SOURCE_DIR="${RUNNER_TEMP:-/tmp}/asterion-d22-qemu-src"
 readonly BUILD_DIR="${RUNNER_TEMP:-/tmp}/asterion-d22-qemu-build"
 readonly LOG_DIR="${GITHUB_WORKSPACE:-$PWD}/d22-qemu-logs"
 
+# Optional host-only optimization comparison. Standard builds remain -O0.
+readonly QEMU_OPTIMIZATION="${ASTERION_QEMU_OPTIMIZATION:-0}"
+case "$QEMU_OPTIMIZATION" in
+    0|2) ;;
+    *) echo "ASTERION_QEMU_OPTIMIZATION must be 0 or 2" >&2; exit 2 ;;
+esac
+
 mkdir -p "$LOG_DIR"
 bash -n "$GITHUB_WORKSPACE/qemu/run-d22.sh"
 bash "$GITHUB_WORKSPACE/qemu/run-d22.sh" --help > "$LOG_DIR/d22-runner-help.txt"
@@ -916,7 +923,7 @@ cd "$BUILD_DIR"
 # integration libraries to make this a deterministic headless build check.
 "$SOURCE_DIR/configure" \
     --target-list=aarch64-softmmu \
-    --extra-cflags="-g -O0 -Werror=implicit-function-declaration" \
+    --extra-cflags="-g -O${QEMU_OPTIMIZATION} -Werror=implicit-function-declaration" \
     --disable-werror \
     --disable-gtk \
     --disable-sdl \
