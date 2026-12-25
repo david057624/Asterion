@@ -837,6 +837,11 @@ if [[ ! -f "$SOURCE_DIR/include/hw/display/d22-display.h" ]]; then
     echo "Removed unused include for missing D22 display stub." | tee "$LOG_DIR/local-build-adjustments.txt"
 fi
 
+# Optional direct-kernel boot scanout. The machine still defaults to ramfb=off;
+# no CLCD, DCP, GPU, SpringBoard or host-drawn UI is implemented.
+python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-bootfb.py" "$SOURCE_DIR"
+echo "Applied opt-in guest-RAM D22 boot framebuffer (off by default)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 
@@ -943,6 +948,17 @@ engine. A successful build is not evidence that iOS boots on this machine.
 
 Runtime dependencies are listed in ldd.txt.
 EOF
+
+# The Windows WSL2 kit distributes QEMU as GPL software. Preserve the
+# exact patched source tree (including checked-out submodules), license and
+# rebuild recipe alongside the binary, not proprietary Apple firmware.
+if [[ "${ASTERION_PACKAGE_QEMU_SOURCE:-0}" == "1" ]]; then
+    mkdir -p "$LOG_DIR/sources"
+    cp "$SOURCE_DIR/COPYING" "$LOG_DIR/sources/COPYING"
+    tar --exclude-vcs --exclude='*.ipsw' --exclude='*.im4p' --exclude='*.img4' \
+        --exclude='*.dmg' --exclude='*.trustcache' --exclude='*/sysimage' --exclude='*/sysimage/*' \
+        -czf "$LOG_DIR/sources/qemu-corresponding-source.tar.gz" -C "$SOURCE_DIR" .
+fi
 
 echo "D22_QEMU_BUILD_SUCCESS"
 echo "Binary: $QEMU"

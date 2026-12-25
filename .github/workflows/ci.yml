@@ -28,6 +28,7 @@ jobs:
               - 'ci/build-d22-qemu.sh'
               - 'ci/d22-handoff-smoke.sh'
               - 'ci/d22-driver-smoke.sh'
+              - 'ci/d22-bootfb-smoke.py'
               - 'ci/d22-cpu-start-fixture.py'
               - 'ci/d22-cpu-start-smoke.sh'
               - 'ci/d22-restore-smoke.sh'
@@ -40,7 +41,13 @@ jobs:
               - 'tests/test_d22_prepare_restore.py'
               - 'tests/test_d22_virtual_boot_context.py'
               - 'docs/boot-integration.md'
-              - 'qemu/run-d22.sh'
+              - 'qemu/**'
+              - 'ci/package-d22-wsl.py'
+              - 'ci/d22-wsl-requirements.txt'
+              - 'tests/test_d22_wsl_probe.py'
+              - 'src/d22_runtime.rs'
+              - 'installer/**'
+              - '.github/workflows/windows-d22-diagnostic.yml'
               - 'tools/d22-ipsw-extract.py'
               - 'tools/d22-img4-extract.py'
               - 'tools/d22-macho-inspect.py'
@@ -112,6 +119,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_d22_macho_inspect.py' -v
           python3 -m unittest discover -s tests -p 'test_d22_virtual_boot_context.py' -v
           python3 -m unittest discover -s tests -p 'test_d22_prepare_restore.py' -v
+          python3 -m unittest discover -s tests -p 'test_d22_wsl_probe.py' -v
           python3 -m unittest discover -s tests -p 'test_d22_restore_ci.py' -v
 
       - name: Build pinned D22 QEMU and verify machine registration
@@ -231,6 +239,28 @@ jobs:
             "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
             "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
             "$RUNNER_TEMP/d22-handoff/cpu-start"
+
+      - name: Verify opt-in D22 guest-RAM scanout and disabled defaults (synthetic)
+        run: |
+          logs="$RUNNER_TEMP/d22-handoff/bootfb"
+          work="$RUNNER_TEMP/d22-bootfb-work"
+          mkdir -p "$logs" "$work"
+          retain_bootfb_logs() {
+            for mode in on default off; do
+              for name in qemu.stdout qemu.trace guest-packed.ppm; do
+                if [[ -f "$work/$mode/$name" ]]; then
+                  cp "$work/$mode/$name" "$logs/$mode-$name"
+                fi
+              done
+            done
+          }
+          trap retain_bootfb_logs EXIT
+          for mode in default off on; do
+            python3 ci/d22-bootfb-smoke.py \
+              "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+              "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
+              "$work/$mode" --mode "$mode" | tee "$logs/$mode-result.json"
+          done
 
       - name: Exercise genuine XNU in development-only virtual boot context
         run: |

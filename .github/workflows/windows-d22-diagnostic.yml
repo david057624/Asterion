@@ -1,0 +1,119 @@
+name: Build Windows D22 WSL2 diagnostic installer
+
+# Keep expensive source/installer packaging out of the fast kernel/MMIO
+# iteration loop. Build automatically when the Windows delivery path changes,
+# or manually request a new diagnostic kit for a selected later revision.
+# This is not a normal iOS boot certification or automatic release.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-d22-diagnostic.yml'
+      - 'qemu/d22-wsl-probe.py'
+      - 'src/d22_runtime.rs'
+      - 'ci/package-d22-wsl.py'
+      - 'ci/d22-wsl-requirements.txt'
+      - 'tests/test_d22_wsl_probe.py'
+      - 'installer/**'
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned QEMU build prerequisites
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            build-essential pkg-config python3 python3-venv meson ninja-build \
+            libglib2.0-dev libpixman-1-dev libfdt-dev libaio-dev \
+            zlib1g-dev libbz2-dev liblzo2-dev libsnappy-dev libzstd-dev
+      - name: Exercise host launcher fixtures
+        run: python3 -m unittest discover -s tests -p 'test_d22_wsl_probe.py' -v
+      - name: Build same fork and preserve corresponding source
+        env:
+          ASTERION_PACKAGE_QEMU_SOURCE: "1"
+        run: bash ci/build-d22-qemu.sh
+      - name: Package matching offline runtime (no Apple firmware)
+        run: |
+          python3 -m pip download --require-hashes --only-binary=:all: --no-deps --dest "$RUNNER_TEMP/d22-wheels" -r ci/d22-wsl-requirements.txt
+          python3 ci/package-d22-wsl.py --root "$GITHUB_WORKSPACE" \
+            --artifact d22-qemu-logs --wheels "$RUNNER_TEMP/d22-wheels" \
+            --destination d22-wsl-runtime --revision "$GITHUB_SHA"
+          (cd d22-wsl-runtime && sha256sum --check SHA256SUMS)
+          python3 d22-wsl-runtime/qemu/d22-wsl-probe.py package-check
+      - name: Upload D22 WSL2 runtime kit
+        uses: actions/upload-artifact@v4
+        with:
+          name: asterion-d22-wsl-runtime
+          path: d22-wsl-runtime/
+          if-no-files-found: error
+          retention-days: 14
+
+  frontend:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test Windows GUI and diagnostic command construction
+        run: cargo test --all-targets
+      - name: Build Windows GUI from this source revision
+        env:
+          ASTERION_BUILD_REVISION: ${{ github.sha }}
+        run: cargo build --release
+      - name: Upload matching Windows GUI
+        uses: actions/upload-artifact@v4
+        with:
+          name: asterion-windows-d22-frontend
+          path: target/release/asterion.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  installer:
+    needs: [runtime, frontend]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: asterion-windows-d22-frontend
+          path: target/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: asterion-d22-wsl-runtime
+          path: installer/D22Runtime
+      - name: Verify matching package before compiling installer
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path -LiteralPath target/release/asterion.exe)) { throw 'Missing Windows executable' }
+          $root = (Resolve-Path installer/D22Runtime).Path
+          foreach ($line in Get-Content "$root\SHA256SUMS") {
+            if ($line -notmatch '^([a-f0-9]{64})  ([A-Za-z0-9_./+-]+)$') { throw 'Invalid manifest' }
+            $expected = $Matches[1]
+            $name = $Matches[2]
+            if ($name.StartsWith('/') -or $name.Split('/') -contains '..') { throw 'Unsafe runtime path' }
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $root $name)).Hash.ToLowerInvariant() -ne $expected) { throw "Runtime checksum mismatch: $name" }
+          }
+          if (-not (Get-Content "$root\BUILD.txt" | Select-String -SimpleMatch "Asterion source revision: $env:GITHUB_SHA")) { throw 'Runtime belongs to a different source revision' }
+      - name: Download Microsoft Visual C++ runtime
+        shell: powershell
+        run: Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vc_redist.x64.exe" -OutFile "installer\vc_redist.x64.exe"
+      - name: Install Inno Setup
+        shell: powershell
+        run: choco install innosetup --no-progress -y
+      - name: Build diagnostic installer (runtime included)
+        shell: powershell
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DIncludeD22Runtime installer\Asterion.iss'
+      - name: Upload Windows WSL2 diagnostic installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: asterion-windows-d22-wsl2-diagnostic-x64
+          path: installer/Output/Asterion-Setup-x64.exe
+          if-no-files-found: error
+          retention-days: 14

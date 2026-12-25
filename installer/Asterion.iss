@@ -27,22 +27,22 @@ SetupLogging=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
-Name: "installwsl"; Description: "Install WSL 2 and Ubuntu (required for experimental iOS boot)"; GroupDescription: "Dependencies:"; Flags: checkedonce
 
 [Files]
 Source: "..\target\release\asterion.exe"; DestDir: "{app}"; DestName: "asterion.exe"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\asterion-mark.svg"; DestDir: "{app}\assets"; Flags: ignoreversion
-Source: "Configure-WSL.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
+Source: "Windows-D22.txt"; DestDir: "{app}"; Flags: ignoreversion
+#ifdef IncludeD22Runtime
+Source: "D22Runtime\*"; DestDir: "{app}\Runtime\d22"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 
 [Icons]
 Name: "{group}\Asterion"; Filename: "{app}\asterion.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\Asterion"; Filename: "{app}\asterion.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{sys}\wsl.exe"; Parameters: "--install --distribution Ubuntu"; Description: "Install WSL 2 and Ubuntu"; Tasks: installwsl; Flags: postinstall waituntilterminated
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{tmp}\Configure-WSL.ps1"""; Description: "Configure WSL 2 resources for Asterion"; Tasks: installwsl; Flags: postinstall runhidden waituntilterminated
 Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Installing Microsoft Visual C++ runtime..."; Flags: runhidden waituntilterminated; Check: not IsVCRedistInstalled
 Filename: "{app}\asterion.exe"; Description: "Launch Asterion"; Flags: postinstall nowait skipifsilent
 

@@ -1,0 +1,70 @@
+Asterion experimental iPhone X iOS 16.5 (20F66) restore diagnostic on Windows 11
+
+This is a direct-kernel D22 restore-environment probe, not the normal iOS
+home screen. It does not provide a signed iBoot chain, graphical display,
+installed user/system APFS volumes or a working physical-device jailbreak.
+A successful QEMU process start does not certify that iOS userspace booted.
+
+Host prerequisites (set up manually; the installer does NOT enable WSL,
+install a distribution, alter .wslconfig or shut down your running WSL VMs):
+
+  Windows 11 x64; virtualization enabled; WSL2 Ubuntu-22.04 x86_64.
+  Example, using a Windows terminal as documented by Microsoft:
+      wsl --install -d Ubuntu-22.04
+  Complete setup and restart if Windows requests it. Verify `wsl -l -v`
+  lists Ubuntu-22.04 with VERSION 2, and start it as your normal user.
+  In that Ubuntu distribution, manually install runtime prerequisites:
+      sudo apt-get update
+      sudo apt-get install -y python3 python3-venv libfdt1 zlib1g libpixman-1-0 libsnappy1v5 liblzo2-2 libpng16-16 libjpeg-turbo8 libglib2.0-0 libzstd1 libncursesw6 libgcrypt20 libaio1 libbz2-1.0 libstdc++6 libmount1 libselinux1 libffi8 libpcre3 libgpg-error0 libblkid1 libpcre2-8-0
+  The launch checks `ldd` before QEMU starts. The above list is derived from
+  the CI Ubuntu-22.04 ELF artifact; resolve any missing libraries reported
+  by the diagnostic in that distribution, not by downloading arbitrary DLLs.
+  Allow adequate RAM and storage: 3 GiB guest, 256 MiB TCG cache plus host
+  overhead and the 6.2 GB local IPSW + extracted temporary assets. Asterion
+  will not change your global WSL memory/CPU limits.
+
+Optional platform/package-only check before running a diagnostic (after
+installing the matching Windows runtime): in PowerShell, use
+    $launcher = wsl.exe -d Ubuntu-22.04 --exec wslpath -a -u "$env:ProgramFiles\Asterion\Runtime\d22\qemu\d22-wsl-probe.py"
+    wsl.exe -d Ubuntu-22.04 --exec python3 $launcher check
+A passing check is NOT a guest boot; QEMU dynamic libraries are checked on
+the actual probe launch. If your installed Ubuntu 22.04 distribution uses
+a custom name, set ASTERION_WSL_DISTRO to that exact name before launching
+the Windows GUI. The Linux platform is still required to be Ubuntu 22.04.
+
+Use the installer artifact `asterion-windows-d22-wsl2-diagnostic-x64` from
+the "Build Windows D22 WSL2 diagnostic installer" GitHub workflow
+(Windows-delivery pushes or manual dispatch). Its Windows executable and runtime share one source revision. The basic installer builds the GUI only. This
+runtime includes a Linux ELF (no Windows-native QEMU), corresponding QEMU
+GPL source/rebuild materials, and offline Python LZFSE wheel. No Apple
+firmware is bundled.
+
+The app uses your instance's Firmware/firmware.ipsw, verifies the exact
+known official archive SHA-256, extracts the original restore APFS ramdisk,
+trust cache, decoded DT and ARM64 kernelcache locally and creates an empty
+virtual NVRAM proxy. The explicitly labeled virtual-driver-probe mode
+creates only the existing disposable development DT; it does NOT produce
+personalized Apple boot authorization. Keep normal iOS boot disabled until
+real installed userspace is demonstrated.
+
+Diagnostics are written to %LOCALAPPDATA%\Asterion\Instances\<id>\Logs as
+unique d22-*.log and d22-status.json. The latter records precise host/probe
+process state and never certifies a userspace boot. A Win32 process exit or
+QEMU startup is not an iOS home-screen milestone. An app-owned diagnostic
+can be stopped without shutting down all WSL distributions; run the stop
+command for this instance only. Any subsequent normal restore/system boot
+needs separate genuine firmware handoff, storage, CPU/SoC and display work.
+
+Future normal home-screen path (not implemented by this launcher):
+* Use a genuinely bootable installed system/data APFS layout and correct
+  boot-policy/firmware handoff, not `rd=md0` on the restore ramdisk.
+* Verify the actual installed root mounts and launchd/SpringBoard execute.
+* Implement and verify the T8015 guest-visible display/DCP/scanout and input.
+* Then add a separate normal Boot iOS mode and expose genuine QEMU output
+  via authenticated local-only VNC or WSLg. Keep the current diagnostic
+  serial-only; never replace the guest screen with a host-drawn imitation.
+
+The separate opt-in `ramfb=on` development board model exposes actual
+guest RAM boot-console scanout for synthetic testing; it defaults off in
+QEMU and is not enabled by this Windows launcher. Even a passing synthetic
+scanout test is not a native T8015 CLCD/DCP model or a SpringBoard screen.

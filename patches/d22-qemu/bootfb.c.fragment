@@ -1,0 +1,109 @@
+/* D22 virtual boot framebuffer; no CLCD or GPU emulation.
+ * Inspired by QEMU hw/display/ramfb.c (GPL-2.0-or-later).
+ * XNU osfmk/console/video_console.c initialize_screen uses bit 0 in
+ * boot Video baseAddr to explicitly request a physical framebuffer mapping.
+ * A fixed 1x scanout mode at the iPhone X's native pixel dimensions is a
+ * virtual boot console, not a hardware timing/scale or display driver model.
+ */
+#define D22_FB_WIDTH       1125
+#define D22_FB_HEIGHT      2436
+#define D22_FB_STRIDE      4544 /* 64-byte aligned four-byte pixels */
+#define D22_FB_SIZE        ((uint64_t)D22_FB_STRIDE * D22_FB_HEIGHT)
+#define D22_FB_ALLOC       ((D22_FB_SIZE + UINT64_C(0xffff)) & ~UINT64_C(0xffff))
+
+typedef struct D22BootFramebuffer {
+    QemuConsole *con;
+} D22BootFramebuffer;
+
+static void d22_bootfb_update(void *opaque)
+{
+    D22BootFramebuffer *s = opaque;
+    dpy_gfx_update_full(s->con);
+}
+
+static const GraphicHwOps d22_bootfb_ops = {
+    .invalidate = d22_bootfb_update,
+    .gfx_update = d22_bootfb_update,
+};
+
+static void d22_bootfb_unmap(pixman_image_t *image, void *opaque)
+{
+    cpu_physical_memory_unmap(pixman_image_get_data(image), D22_FB_SIZE,
+                              false, 0);
+}
+
+/* Reserve a framebuffer contiguous with actual loader-owned RAM. The caller
+ * includes it in topOfKernelData, before the DT and boot args, keeping XNU's
+ * free-page allocator clear of it. A static template's /vram/reg was zero.
+ */
+static bool d22_bootfb_reserve(D22IDeviceMachineState *d22,
+                               XNUDTNode *root, uint64_t *phys_ptr,
+                               uint64_t ram_base, uint64_t ram_size)
+{
+    uint64_t pa = *phys_ptr;
+    uint8_t reg[16];
+    XNUDTNode *vram, *chosen;
+    XNUDTProp *prop, *scale, *rotation;
+
+    if (ram_size > UINT64_MAX - ram_base || pa < ram_base ||
+        pa > ram_base + ram_size || D22_FB_ALLOC > ram_base + ram_size - pa ||
+        (pa & 0xffff)) {
+        error_report("D22 boot framebuffer: invalid RAM reservation");
+        return false;
+    }
+    vram = arm_get_xnu_devicetree_node_by_path(root, "/device-tree/vram");
+    chosen = arm_get_xnu_devicetree_node_by_path(root, "/device-tree/chosen");
+    prop = arm_get_xnu_devicetree_prop(vram, "reg");
+    scale = arm_get_xnu_devicetree_prop(chosen, "display-scale");
+    rotation = arm_get_xnu_devicetree_prop(chosen, "display-rotation");
+    if (!prop || prop->length != sizeof(reg) || !scale ||
+        scale->length != 4 || !rotation || rotation->length != 4) {
+        error_report("D22 boot framebuffer: malformed D22 VRAM/display DT");
+        return false;
+    }
+    stq_le_p(reg, pa);
+    stq_le_p(reg + 8, D22_FB_ALLOC);
+    memcpy(prop->value, reg, sizeof(reg));
+    stl_le_p(scale->value, 1);
+    stl_le_p(rotation->value, 0);
+
+    d22->boot_args.Video.v_baseAddr = pa | 1; /* marked physical */
+    d22->boot_args.Video.v_display = 1;
+    d22->boot_args.Video.v_rowBytes = D22_FB_STRIDE;
+    d22->boot_args.Video.v_width = D22_FB_WIDTH;
+    d22->boot_args.Video.v_height = D22_FB_HEIGHT;
+    d22->boot_args.Video.v_depth = 32; /* 1x, no rotations */
+    *phys_ptr += D22_FB_ALLOC;
+    return true;
+}
+
+/* Map the actual guest physical RAM, exactly as QEMU ramfb does; no
+ * host-generated pixels, screenshot replacement or fake user interface.
+ */
+static bool d22_bootfb_create(uint64_t pa)
+{
+    hwaddr len = D22_FB_SIZE;
+    void *data = cpu_physical_memory_map(pa, &len, false);
+    DisplaySurface *surface;
+    D22BootFramebuffer *s;
+
+    if (!data || len != D22_FB_SIZE) {
+        if (data) {
+            cpu_physical_memory_unmap(data, len, false, 0);
+        }
+        error_report("D22 boot framebuffer: cannot map contiguous guest RAM");
+        return false;
+    }
+    s = g_new0(D22BootFramebuffer, 1);
+    surface = qemu_create_displaysurface_from(D22_FB_WIDTH, D22_FB_HEIGHT,
+                                               PIXMAN_x8r8g8b8,
+                                               D22_FB_STRIDE, data);
+    pixman_image_set_destroy_function(surface->image, d22_bootfb_unmap, NULL);
+    s->con = graphic_console_init(NULL, 0, &d22_bootfb_ops, s);
+    dpy_gfx_replace_surface(s->con, surface);
+    fprintf(stderr, "D22_BOOTFB: guest RAM pa=0x%" PRIx64
+                    " width=%d height=%d stride=%d bytes=%" PRIu64 "\n",
+            pa, D22_FB_WIDTH, D22_FB_HEIGHT, D22_FB_STRIDE, D22_FB_SIZE);
+    return true;
+}
+

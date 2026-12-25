@@ -7,8 +7,10 @@ Asterion is an experimental iPhone firmware research and virtualization workspac
 The GitHub Actions build produces `Asterion-Setup-x64.exe`. The installer:
 - Installs Asterion under `C:\Program Files\Asterion\`.
 - Adds an Asterion Start Menu shortcut and offers an optional desktop shortcut.
-- Configures WSL 2 memory, processor and swap limits based on the host PC while preserving unrelated `.wslconfig` settings.
+- Leaves WSL installation, distribution configuration and host resource limits untouched.
 - Offers to launch Asterion when setup finishes.
+
+The separate **Build Windows D22 WSL2 diagnostic installer** workflow runs on Windows-delivery changes or manual dispatch and produces `asterion-windows-d22-wsl2-diagnostic-x64`, which packages a matching D22 Linux runtime, source/rebuild materials, and offline Python wheel. It adds an explicitly labeled virtual restore probe, not normal iOS boot. Install Ubuntu-22.04 x86_64 under WSL2 manually and follow `installer/Windows-D22.txt` for the runtime prerequisites. The `asterion-windows-x64` basic installer remains a GUI/firmware-management build. Do not mix runtime and application versions. Stop diagnostics before upgrading.
 
 Application data is stored separately under `%LOCALAPPDATA%\Asterion\`. Updating or uninstalling the application does not remove saved instances or downloaded firmware.
 
@@ -40,9 +42,9 @@ Downloading and inspecting an IPSW does not mean Asterion can boot it. Unsupport
 
 Asterion is developing a native D22/T8015 QEMU machine for the iPhone X. The previous generic ARM64 guest path has been removed; it was not an iPhone emulator and is not part of the project.
 
-The current D22 work includes a reproducible QEMU build, a partial T8015 device model, Apple device-tree extraction and inspection, and a synthetic XNU Mach-O loader handoff test. These are development milestones only: **Asterion has not yet booted a genuine iOS kernel**.
+The current D22 work includes a reproducible QEMU build, a partial T8015 device model, Apple device-tree extraction and inspection, and a synthetic XNU Mach-O loader handoff test. These are development milestones only: **Asterion has not yet verified an installed iOS userspace or home-screen boot**.
 
-The direct-kernel loader requires suitable decrypted firmware inputs. An IPSW download or extracting an IM4P payload does not decrypt firmware. The next milestones are to pass the real-device-tree loader test, establish a valid kernel input, bring up XNU on the D22 machine, and implement the missing devices identified by actual kernel logs.
+The direct-kernel loader requires suitable decrypted firmware inputs. An IPSW download or extracting an IM4P payload does not decrypt firmware. Genuine XNU has executed in development tests. Continue resolving hardware-driver blockers, establish real restore and installed system/data volume boot, then implement and verify guest display scanout and input. Passing host/launcher/kernel tests is not a home-screen boot. The opt-in guest-RAM boot framebuffer has a synthetic guest-pixel/ADT regression; it defaults off and does not implement CLCD/DCP or normal iOS output. The Windows diagnostic launcher remains serial-only.
 
 ## Experimental iPhone X hardware emulation
 Asterion also has an experimental, isolated D22 QEMU build path and a preliminary AIC v2 controller patch. The patch maps both AIC register windows from the iPhone X tree, but remains single-CPU and is not yet validated against XNU or physical hardware. It is an engineering milestone, not a working iPhone emulator or jailbreak implementation.

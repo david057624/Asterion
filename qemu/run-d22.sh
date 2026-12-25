@@ -20,6 +20,7 @@ Required environment variables:
 Optional:
   D22_RAM_SIZE     RAM size, e.g. 3G (default: 3G)
   D22_BOOTARGS     XNU boot arguments
+  D22_TB_SIZE      TCG translation cache in MiB (64–2048, default: 2048)
 
 Run from the repository root. This is direct-kernel bring-up only.
 The current D22 display/DCP model is absent, so this runner is serial-console
@@ -37,6 +38,7 @@ NVRAM="${D22_NVRAM:-}"
 RAM_SIZE="${D22_RAM_SIZE:-3G}"
 RAM_BYTES="$(python3 -c 'import re,sys; s=sys.argv[1].strip().upper(); m=re.fullmatch(r"([0-9]+)([KMG]?)",s); assert m, "D22_RAM_SIZE must be bytes or K/M/G"; n=int(m.group(1))*{"":1,"K":1024,"M":1024**2,"G":1024**3}[m.group(2)]; assert n>=1024**3, "D22 requires at least 1 GiB RAM"; print(n)' "$RAM_SIZE")"
 BOOTARGS="${D22_BOOTARGS:-}"
+TB_SIZE="${D22_TB_SIZE:-2048}"
 
 fail() { printf 'D22 preflight: %s\n' "$*" >&2; exit 2; }
 require_file() {
@@ -45,6 +47,7 @@ require_file() {
     [[ -f "$path" && -r "$path" ]] || fail "$label is not a readable file: $path"
     [[ -s "$path" ]] || fail "$label is empty: $path"
 }
+[[ "$TB_SIZE" =~ ^[1-9][0-9]{1,3}$ && "$TB_SIZE" -ge 64 && "$TB_SIZE" -le 2048 ]] || fail "D22_TB_SIZE must be 64–2048 MiB."
 require_file "QEMU binary" "$QEMU"
 [[ -x "$QEMU" ]] || fail "QEMU binary is not executable: $QEMU"
 require_file "decrypted XNU kernelcache" "$KERNELCACHE"
@@ -52,6 +55,14 @@ require_file "decoded D22 device tree" "$DEVICETREE"
 require_file "ramdisk" "$RAMDISK"
 require_file "trust cache" "$TRUSTCACHE"
 require_file "NVRAM proxy" "$NVRAM"
+
+# Old QEMU -M is a comma-delimited option list. Reject ambiguous paths
+# instead of allowing a filename to be interpreted as a machine property.
+for machine_value in "$KERNELCACHE" "$DEVICETREE" "$RAMDISK" "$TRUSTCACHE" "$NVRAM" "$BOOTARGS"; do
+    case "$machine_value" in
+        *','*|*$'\r'*|*$'\n'*) fail "D22 -M input paths/bootargs cannot contain commas or line breaks." ;;
+    esac
+done
 
 nvram_bytes="$(wc -c < "$NVRAM" | tr -d ' ')"
 [[ "$nvram_bytes" -eq 8192 ]] || fail "NVRAM proxy must contain exactly 8192 bytes (found $nvram_bytes)."
@@ -62,13 +73,13 @@ python3 tools/d22-macho-inspect.py "$KERNELCACHE" --check-d22-loader >/dev/null
 
 printf 'D22 machine: iPhone X / T8015 direct-kernel bring-up\n'
 printf 'CPU topology: 4 Mistral + 2 Monsoon (A57 TCG execution backend)\n'
-printf 'RAM: %s bytes; TCG: multi-threaded; translation cache: 2048 MiB\n' "$RAM_BYTES"
+printf 'RAM: %s bytes; TCG: multi-threaded; translation cache: %s MiB\n' "$RAM_BYTES" "$TB_SIZE"
 printf 'Display: disabled in this bring-up runner; the D22 display/DCP model is not implemented.\n'
 printf 'This run cannot validate BootROM, iBoot, USB DFU, SEP or checkm8.\n'
 
 exec "$QEMU" \
     -M "d22-idevice,kernelcache=$KERNELCACHE,devicetree=$DEVICETREE,ramdisk=$RAMDISK,trustcache=$TRUSTCACHE,nvram=$NVRAM,bootargs=$BOOTARGS,ram-size=$RAM_BYTES" \
-    -accel tcg,thread=multi,tb-size=2048 \
+    -accel "tcg,thread=multi,tb-size=$TB_SIZE" \
     -cpu apple-mistral \
     -smp 6 \
     -m "$RAM_BYTES" \

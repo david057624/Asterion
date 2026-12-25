@@ -1,6 +1,7 @@
 mod apple_hardware;
 
 use anyhow::Context;
+mod d22_runtime;
 mod devices;
 mod firmware;
 mod instances;
@@ -44,6 +45,8 @@ enum WorkerMessage {
     InstanceCreated(Result<Instance, String>),
     UpdateChecked(Result<Option<UpdateInfo>, String>),
     UpdateInstallFailed(String),
+    ProbeStarted(String, Result<d22_runtime::ProbeSession, String>),
+    ProbeStopResult(Result<String, String>),
 }
 
 struct AsterionApp {
@@ -56,6 +59,8 @@ struct AsterionApp {
     download_loading: bool,
     creating_instance: bool,
     booting_instance: Option<String>,
+    active_probe: Option<d22_runtime::ProbeSession>,
+    stopping_probe: bool,
     firmware_path: Option<PathBuf>,
     firmware: Option<FirmwareInfo>,
     prepared_release: Option<FirmwareRelease>,
@@ -86,6 +91,8 @@ impl Default for AsterionApp {
             download_loading: false,
             creating_instance: false,
             booting_instance: None,
+            active_probe: None,
+            stopping_probe: false,
             firmware_path: None,
             firmware: None,
             prepared_release: None,
@@ -244,11 +251,93 @@ impl AsterionApp {
         });
     }
 
-    fn start_instance_boot(&mut self, _instance: Instance) {
-        self.status = "D22 boot is not available yet".into();
-        self.error = Some(
-            "Asterion is still bringing up the native iPhone X QEMU machine. No genuine iOS kernel has booted yet.".into(),
-        );
+    fn start_instance_boot(&mut self, instance: Instance) {
+        // The only enabled action is a separately labeled virtual restore
+        // diagnostic. Never claim ordinary/signed iOS or a home screen boot.
+        if self.booting_instance.is_some() || self.active_probe.is_some() || self.stopping_probe {
+            return;
+        }
+        self.booting_instance = Some(instance.id.clone());
+        self.status = "Starting WSL2 restore diagnostic…".into();
+        self.error = None;
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let id = instance.id.clone();
+            let result = d22_runtime::start(instance).map_err(|error| format!("{error:#}"));
+            let _ = sender.send(WorkerMessage::ProbeStarted(id, result));
+        });
+    }
+
+    fn stop_instance_probe(&mut self, instance: Instance) {
+        if self.stopping_probe || self.booting_instance.is_some() { return; }
+        self.stopping_probe = true;
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = d22_runtime::stop(&instance).map_err(|error| format!("{error:#}"));
+            let _ = sender.send(WorkerMessage::ProbeStopResult(result));
+        });
+    }
+
+    fn poll_instance_probe(&mut self) {
+        // Track our actual WSL child, not a legacy TCP HMP port which may
+        // belong to another process and cannot prove a guest booted.
+        let Some(probe) = self.active_probe.as_mut() else { return; };
+        let id = probe.instance_id.clone();
+        let host_log = probe.host_log.clone();
+        let evidence = probe.restore_evidence().unwrap_or("no recorded restore milestone");
+        match probe.try_wait() {
+            Ok(Some(status)) => {
+                self.active_probe = None;
+                let detail = format!("Restore diagnostic exited ({status}); {evidence}; no normal iOS boot certification.");
+                self.status = detail.clone();
+                if let Some(item) = self.instances.iter_mut().find(|item| item.id == id) {
+                    item.boot_status = detail;
+                    let _ = save_instance(item);
+                }
+                if !status.success() {
+                    self.error = Some(format!("Diagnostic process ended: see {} and d22-status.json in the instance Logs folder.", host_log.display()));
+                }
+            }
+            Ok(None) => {
+                if let Some(label) = probe.state_label() {
+                    if let Some(item) = self.instances.iter_mut().find(|item| item.id == id) {
+                        // Keep transient state in the UI; persisted exit status
+                        // is not confused with a live process after restart.
+                        item.boot_status = label;
+                    }
+                }
+            }
+            Err(error) => self.error = Some(format!("Could not poll diagnostic process: {error:#}")),
+        }
+    }
+
+    fn probe_controls(&mut self, ui: &mut egui::Ui, instance: &Instance, allow_stop: bool) {
+        if !d22_runtime::supported(instance) {
+            ui.add_enabled(false, egui::Button::new("D22 diagnostic unavailable"));
+            return;
+        }
+        if !d22_runtime::runtime_present() {
+            ui.add_enabled(false, egui::Button::new("D22 runtime missing/mismatched"));
+            return;
+        }
+        let active = self.active_probe.as_ref().is_some_and(|probe| probe.instance_id == instance.id);
+        let preparing = self.booting_instance.as_deref() == Some(instance.id.as_str());
+        let enabled = self.active_probe.is_none() && self.booting_instance.is_none() && !self.stopping_probe;
+        let label = if preparing { "Starting probe…" } else if active { "Diagnostic running" } else { "Run virtual restore probe" };
+        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+            self.selected_instance = Some(instance.id.clone());
+            self.start_instance_boot(instance.clone());
+        }
+        // Also allow stopping a previously launched diagnostic after GUI
+        // restart. The WSL helper authenticates its own PID and instance ID.
+        if allow_stop && self.booting_instance.is_none() &&
+            (active || self.active_probe.is_none()) &&
+            ui.add_enabled(!self.stopping_probe, egui::Button::new("Stop diagnostic")).clicked() {
+            self.stop_instance_probe(instance.clone());
+        }
+        if allow_stop && ui.button("Open diagnostic logs").clicked() {
+            open_path(&instance.root_dir().join("Logs"));
+        }
     }
 
     fn check_for_updates(&mut self) {
@@ -335,12 +424,40 @@ impl AsterionApp {
                         }
                     }
                 }
+                WorkerMessage::ProbeStarted(id, result) => {
+                    self.booting_instance = None;
+                    match result {
+                        Ok(probe) => {
+                            self.status = "WSL diagnostic process started; normal iOS not verified".into();
+                            if let Some(item) = self.instances.iter_mut().find(|item| item.id == id) {
+                                item.boot_status = self.status.clone();
+                            }
+                            self.active_probe = Some(probe);
+                        }
+                        Err(error) => {
+                            self.status = "D22 diagnostic could not start".into();
+                            if let Some(item) = self.instances.iter_mut().find(|item| item.id == id) {
+                                item.boot_status = self.status.clone();
+                                let _ = save_instance(item);
+                            }
+                            self.error = Some(error);
+                        }
+                    }
+                }
+                WorkerMessage::ProbeStopResult(result) => {
+                    self.stopping_probe = false;
+                    match result {
+                        Ok(detail) => self.status = detail,
+                        Err(error) => self.error = Some(error),
+                    }
+                }
                 WorkerMessage::UpdateInstallFailed(error) => {
                     self.update_message = format!("Update installation failed: {error}");
                     self.status = "Updater could not install the update".into();
                 }
             }
         }
+        self.poll_instance_probe();
         ctx.request_repaint_after(Duration::from_millis(250));
     }
 
@@ -370,7 +487,7 @@ impl AsterionApp {
             if ui.button("＋  Create an instance").clicked() {
                 self.page = Page::NewInstance;
             }
-            if ui.button("▶  Create boot-ready instance").clicked() {
+            if ui.button("▶  Create D22 diagnostic instance").clicked() {
                 self.select_boot_profile();
                 self.page = Page::NewInstance;
             }
@@ -399,7 +516,7 @@ impl AsterionApp {
         ui.add_space(14.0);
         card(ui, |ui| {
             ui.label(egui::RichText::new("Current emulation support").strong());
-            ui.label("The integrated boot path currently targets iPhone X (iPhone10,3), iOS 16.5 build 20F66 through D22 and QEMU. Other IPSWs can be downloaded and stored, but are not automatically bootable.");
+            ui.label("The experimental D22 restore diagnostic targets iPhone X iOS 16.5 build 20F66 through WSL2 and QEMU. An installed-system boot and guest display have not been verified.");
         });
     }
 
@@ -440,7 +557,7 @@ impl AsterionApp {
             }
 
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Use boot-ready profile").clicked() {
+                if ui.button("Use D22 diagnostic profile").clicked() {
                     self.select_boot_profile();
                 }
                 ui.label(muted("iPhone X · iOS 16.5 · build 20F66"));
@@ -522,11 +639,11 @@ impl AsterionApp {
                             "This firmware is unsigned, but Asterion can still download and inspect it."
                         }));
 
-                        let boot_supported = PROFILES[self.selected_device].identifier == "iPhone10,3"
+                        let boot_supported = matches!(PROFILES[self.selected_device].identifier, "iPhone10,3" | "iPhone10,6")
                             && release.version == "16.5"
                             && release.build == "20F66";
                         ui.label(if boot_supported {
-                            egui::RichText::new("Supported by the current D22 boot profile.")
+                            egui::RichText::new("Supported by the experimental D22 diagnostic profile; not a certified boot.")
                                 .color(egui::Color32::from_rgb(150, 195, 165))
                         } else {
                             egui::RichText::new("Not currently supported by Asterion's integrated boot profile.")
@@ -579,7 +696,7 @@ impl AsterionApp {
     fn render_instances(&mut self, ui: &mut egui::Ui) {
         section_title(ui, "Workspace / Instances", "Saved instances");
         ui.label(muted("Each instance has its own firmware, system files, logs and tools folder."));
-        ui.label(muted("Boot is currently supported for iPhone X (iPhone10,3) running iOS 16.5 build 20F66. Other instances remain stored but cannot boot yet."));
+        ui.label(muted("The experimental restore diagnostic targets iPhone X iOS 16.5 build 20F66. No normal iOS userspace boot is verified; other instances remain firmware-only."));
         ui.add_space(12.0);
 
         ui.horizontal(|ui| {
@@ -611,18 +728,7 @@ impl AsterionApp {
                         )));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let running = false;
-                        let booting = self.booting_instance.as_deref() == Some(instance.id.as_str());
-                        if false {
-                            let label = if booting { "Preparing…" } else if running { "Running" } else { "▶ Boot iOS" };
-                            let enabled = !running && !booting && self.booting_instance.is_none();
-                            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                                self.selected_instance = Some(instance.id.clone());
-                                self.start_instance_boot(instance.clone());
-                            }
-                        } else {
-                            ui.add_enabled(false, egui::Button::new("Boot unavailable"));
-                        }
+                        self.probe_controls(ui, &instance, false);
                         if ui.selectable_label(is_selected, "Details").clicked() {
                             self.selected_instance = Some(instance.id.clone());
                         }
@@ -630,11 +736,7 @@ impl AsterionApp {
                 });
                 ui.horizontal_wrapped(|ui| {
                     status_pill(ui, if instance.signed { "SIGNED" } else { "UNSIGNED" }, !instance.signed);
-                    if false {
-                        status_pill(ui, "BOOT PROFILE AVAILABLE", false);
-                    } else {
-                        status_pill(ui, "FIRMWARE NOT YET BOOTABLE", true);
-                    }
+                    status_pill(ui, "NORMAL IOS BOOT NOT VERIFIED", true);
                     ui.label(muted(&instance.boot_status));
                 });
             });
@@ -652,7 +754,6 @@ impl AsterionApp {
                 ui.label(muted(format!("Device: {} · {}", instance.device_name, instance.soc)));
                 ui.label(muted(format!("Firmware: iOS {} · {}", instance.ios_version, instance.build)));
                 ui.label(muted(format!("Folder: {}", instance.root_dir().display())));
-                let running = false;
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Open instance folder").clicked() {
                         open_path(&instance.root_dir());
@@ -668,51 +769,9 @@ impl AsterionApp {
                             self.install_message = format!("No jailbreak is verified for {} on iOS {} ({}). No incompatible payload was installed.", instance.product_type, instance.ios_version, instance.build);
                         }
                     }
-                    if false {
-                        let booting = self.booting_instance.as_deref() == Some(instance.id.as_str());
-                        let enabled = !running && !booting && self.booting_instance.is_none();
-                        let label = if booting { "Preparing iOS…" } else { "▶  Boot iOS" };
-                        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                            self.start_instance_boot(instance.clone());
-                        }
-                        if booting {
-                            ui.spinner();
-                            ui.label(muted("The native D22 boot backend is not available yet."));
-                        }
-                        if running {
-                            status_pill(ui, "RUNNING", false);
-                            if ui.button("■  Stop QEMU").clicked() {
-                                match instance.stop_qemu() {
-                                    Ok(()) => {
-                                        self.status = format!("Stopped '{}'.", instance.name);
-                                        self.error = None;
-                                        if let Some(item) = self.instances.iter_mut().find(|item| item.id == instance.id) {
-                                            item.boot_status = "Stopped".into();
-                                            let _ = save_instance(item);
-                                        }
-                                    }
-                                    Err(error) => {
-                                        self.error = Some(format!("Could not stop QEMU: {error:#}"));
-                                    }
-                                }
-                            }
-                        } else {
-                            status_pill(ui, "STOPPED", true);
-                        }
-                    } else {
-                        ui.add_enabled(false, egui::Button::new("Boot unavailable"));
-                    }
+                    self.probe_controls(ui, &instance, true);
                 });
-                if false {
-                    ui.label(muted("The D22 boot path is under development; this instance currently stores firmware only."));
-                    ui.separator();
-                    ui.label(egui::RichText::new("QEMU CONTROLS").size(9.0).strong().color(color(129, 134, 147)));
-                    ui.label("Hold and drag the mouse in the QEMU window to touch the screen. Press H for Home, L for Lock/Power, and Up/Down for volume.");
-                    ui.label(muted("Networking, audio and display integration will be added after genuine XNU boot."));
-                    ui.label(muted("The current D22 machine is not yet capable of starting iOS."));
-                } else {
-                    ui.label(muted("This firmware is saved and inspected. The native D22 backend is not bootable yet; Apple signing status is not the reason."));
-                }
+                ui.label(muted("Virtual restore probe is experimental, uses a disposable development-only DT, and is not signed boot or normal iOS userspace. Read Windows-D22.txt for manual WSL2 prerequisites. Closing the GUI does not stop an existing probe; use Stop diagnostic."));
                 ui.label(muted("Files: Firmware/firmware.ipsw · System/ · Logs/ · Tools/Incoming/ · instance.json"));
                 ui.label(muted(&self.install_message));
             });
@@ -795,7 +854,7 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Wr
             ui.heading("Virtual instance compatibility");
             status_pill(ui, "NOT AVAILABLE FOR D22 GUEST", true);
             ui.add_space(5.0);
-            ui.label("The D22/T8015 machine is a partial Apple-hardware model. A genuine iOS kernel has not booted; BootROM, SEP, USB/DFU and several required platform devices remain incomplete.");
+            ui.label("The D22/T8015 machine is a partial Apple-hardware model. An installed iOS userspace boot has not been verified; BootROM, SEP, USB/DFU and several required platform devices remain incomplete.");
             ui.label("Because of that, physical-device jailbreaks such as palera1n or Dopamine cannot be installed into this virtual machine as though it were a real iPhone. TrollStore and Apple-ID signing workflows are not integrated into this guest either.");
             ui.add_space(8.0);
             ui.add_enabled(false, egui::Button::new("Install signing tool  ·  unavailable for this guest"));

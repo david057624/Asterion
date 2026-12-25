@@ -1,0 +1,3 @@
+# PyPI lzfse 0.4.2.post1 official CPython 3.10 x86_64 manylinux wheel.
+# Source: https://pypi.org/pypi/lzfse/0.4.2.post1/json
+lzfse==0.4.2.post1 --hash=sha256:c0c383a8ddf31c8300646622802584e180d96476d3728ea91ee57be8fe4ec3e6

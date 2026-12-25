@@ -1,0 +1,296 @@
+"""Host/runtime integrity tests: no Apple firmware or genuine guest execution."""
+import contextlib
+import importlib.util
+import io
+import hashlib
+import tarfile
+import json
+import os
+from pathlib import Path
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+probe = module("d22_probe", ROOT / "qemu/d22-wsl-probe.py")
+packager = module("d22_pack", ROOT / "ci/package-d22-wsl.py")
+
+
+def write(path, data=b"placeholder\n"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def fixture_instance(root):
+    instance = root / "User Name & quoted'" / "iPhone10-3-20F66-123"
+    write(instance / "instance.json", json.dumps({
+        "id": instance.name, "product_type": "iPhone10,3", "ios_version": "16.5", "build": "20F66"
+    }).encode())
+    write(instance / "Firmware/firmware.ipsw", b"fake-fixture-not-Apple")
+    return instance
+
+
+def fixture_package(root):
+    source, artifact, wheels, dest = [root / name for name in ("source", "artifact", "wheels", "kit")]
+    for name in packager.FILES:
+        write(source / name)
+    write(source / "ci/build-d22-qemu.sh")
+    write(source / "LICENSE")
+    write(source / "patches/d22-qemu/model.c")
+    # Unrelated protected-looking source asset must NOT be copied.
+    write(source / "firmware/kernelcache.arm64", b"synthetic fixture, not Apple")
+    write(artifact / "bin/qemu-system-aarch64", b"\x7fELF\x02\x01" + bytes(12) + struct.pack("<H", 62))
+    write(artifact / "bin/ldd.txt")
+    write(artifact / "sources/COPYING")
+    with tarfile.open(artifact / "sources/qemu-corresponding-source.tar.gz", "w:gz") as archive:
+        for name in ("COPYING", "configure", "hw/arm/t8015-idevice.c", "hw/misc/apple-pmgr.c"):
+            data = b"placeholder\n"
+            info = tarfile.TarInfo("./" + name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    write(wheels / packager.LZFSE_WHEEL)
+    packager.package(source, artifact, wheels, dest, "a" * 40)
+    return dest
+
+
+class RuntimeIntegrityTests(unittest.TestCase):
+    def setUp(self):
+        # The tiny test wheel is just a fixture, not the real package. Keep
+        # production pins strict and substitute its hash only in this test.
+        fixture_hash = hashlib.sha256(b"placeholder\n").hexdigest()
+        for module in (packager, probe):
+            patch = mock.patch.object(module, "LZFSE_SHA256", fixture_hash)
+            patch.start(); self.addCleanup(patch.stop)
+
+    def test_packaging_same_runtime_and_no_apple_firmware(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = fixture_package(Path(tmp))
+            entries, wheel = probe.runtime_files(dest)
+            self.assertTrue(probe.REQUIRED.issubset(entries))
+            self.assertTrue(wheel.is_file())
+            self.assertIn("sources/rebuild/patches/d22-qemu/model.c", entries)
+            self.assertNotIn("firmware/kernelcache.arm64", entries)
+            self.assertIn("Asterion source revision: " + "a" * 40, (dest / "BUILD.txt").read_text())
+
+    def test_tampered_file_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = fixture_package(Path(tmp))
+            (dest / "tools/d22-img4-extract.py").write_text("modified")
+            with self.assertRaisesRegex(probe.ProbeError, "checksum mismatch"):
+                probe.runtime_files(dest)
+
+    def test_invalid_manifest_traversal_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = fixture_package(Path(tmp))
+            (dest / "SHA256SUMS").write_text("a" * 64 + "  ../../escape\n")
+            with self.assertRaisesRegex(probe.ProbeError, "Unsafe"):
+                probe.runtime_files(dest)
+
+    def test_source_archive_rejects_missing_patched_sources_and_firmware(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = Path(tmp)
+            write(artifact / "sources/COPYING")
+            source = artifact / "sources/qemu-corresponding-source.tar.gz"
+            with tarfile.open(source, "w:gz"):
+                pass
+            with self.assertRaisesRegex(ValueError, "missing required"):
+                packager.verify_source_archive(artifact)
+            with tarfile.open(source, "w:gz") as archive:
+                info = tarfile.TarInfo("file.ipsw"); info.size = 1
+                archive.addfile(info, io.BytesIO(b"x"))
+            with self.assertRaisesRegex(ValueError, "Firmware asset unexpectedly"):
+                packager.verify_source_archive(artifact)
+
+    def test_missing_runtime_package_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(probe.ProbeError, "runtime kit missing"):
+                probe.runtime_files(Path(tmp))
+
+    def test_pinned_wheel_rejected_even_with_matching_manifest_checksum(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = fixture_package(Path(tmp))
+            wheel = dest / "wheels" / probe.LZFSE_WHEEL
+            old = probe.sha256(wheel)
+            wheel.write_bytes(b"modified")
+            manifest = dest / "SHA256SUMS"
+            manifest.write_text(manifest.read_text().replace(f"{old}  wheels/{probe.LZFSE_WHEEL}", f"{probe.sha256(wheel)}  wheels/{probe.LZFSE_WHEEL}"))
+            with self.assertRaisesRegex(probe.ProbeError, "pinned official"):
+                probe.runtime_files(dest)
+
+    def test_wrong_architecture_rejected_even_with_matching_checksum(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = fixture_package(Path(tmp))
+            binary = dest / "bin/qemu-system-aarch64"
+            old = probe.sha256(binary)
+            binary.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + struct.pack("<H", 183))
+            manifest = dest / "SHA256SUMS"
+            manifest.write_text(manifest.read_text().replace(old, probe.sha256(binary)))
+            with self.assertRaisesRegex(probe.ProbeError, "not an x86_64"):
+                probe.runtime_files(dest)
+
+
+class HostAndFirmwareTests(unittest.TestCase):
+    def test_non_wsl_and_wsl1_rejected(self):
+        with mock.patch.object(probe.platform, "system", return_value="Linux"), \
+             mock.patch.object(probe.platform, "machine", return_value="x86_64"):
+            for release in ("6.1.0", "4.4.0-microsoft"):
+                with mock.patch.object(probe.platform, "release", return_value=release), \
+                     self.assertRaisesRegex(probe.ProbeError, "WSL2"):
+                    probe.check_host()
+
+    def test_wrong_distribution_rejected(self):
+        with mock.patch.object(probe.platform, "system", return_value="Linux"), \
+             mock.patch.object(probe.platform, "machine", return_value="x86_64"), \
+             mock.patch.object(probe.platform, "release", return_value="5.15-microsoft-standard-WSL2"), \
+             mock.patch.object(Path, "read_text", return_value='ID=ubuntu\nVERSION_ID="24.04"\n'):
+            with self.assertRaisesRegex(probe.ProbeError, "Ubuntu 22.04"):
+                probe.check_host()
+
+    def test_valid_distribution_and_path_with_metacharacters(self):
+        with mock.patch.object(probe.platform, "system", return_value="Linux"), \
+             mock.patch.object(probe.platform, "machine", return_value="x86_64"), \
+             mock.patch.object(probe.platform, "release", return_value="5.15-microsoft-standard-WSL2"), \
+             mock.patch.object(Path, "read_text", return_value='ID=ubuntu\nVERSION_ID="22.04"\n'), \
+             mock.patch.object(probe.sys, "version_info", (3, 10)), \
+             mock.patch.object(probe.os, "getuid", return_value=1000):
+            probe.check_host()
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = fixture_instance(Path(tmp))
+            self.assertEqual(probe.instance_config(instance)["id"], instance.name)
+
+    def test_wrong_instance_or_ipsw_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = fixture_instance(Path(tmp))
+            ipsw = instance / "Firmware/firmware.ipsw"
+            with self.assertRaisesRegex(probe.ProbeError, "size"):
+                probe.verify_ipsw(ipsw)
+            with mock.patch.object(probe, "IPSW_SIZE", ipsw.stat().st_size):
+                with self.assertRaisesRegex(probe.ProbeError, "SHA-256"):
+                    probe.verify_ipsw(ipsw)
+                with mock.patch.object(probe, "IPSW_SHA256", probe.sha256(ipsw)):
+                    probe.verify_ipsw(ipsw)
+            config = json.loads((instance / "instance.json").read_text())
+            config["build"] = "wrong"
+            (instance / "instance.json").write_text(json.dumps(config))
+            with self.assertRaisesRegex(probe.ProbeError, "only supports"):
+                probe.instance_config(instance)
+            config["id"] = "../other"
+            (instance / "instance.json").write_text(json.dumps(config))
+            with self.assertRaisesRegex(probe.ProbeError, "ID is unsafe"):
+                probe.instance_config(instance)
+
+    def test_prepare_keeps_host_path_single_argument_and_virtual_mode_explicit(self):
+        for virtual in (False, True):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                instance = fixture_instance(root)
+                work = root / "native Linux work"
+                work.mkdir()
+                with mock.patch.object(probe, "verify_ipsw"), mock.patch.object(probe, "checked") as checked:
+                    fields = probe.prepare(instance, work, root / "Program Files/Asterion", Path(sys.executable), virtual, log=None)
+                calls = [call.args[0] for call in checked.call_args_list]
+                self.assertEqual(calls[0][2], str(instance / "Firmware/firmware.ipsw"))
+                self.assertEqual(len(calls[0]), 5)
+                self.assertEqual(any("--virtual-bridges" in args for args in calls), virtual)
+                self.assertEqual(fields["D22_BOOTARGS"], "serial=3 rd=md0 -v")
+                self.assertEqual(fields["D22_TB_SIZE"], "256")
+                self.assertEqual((work / "nvram-proxy").stat().st_size, 8192)
+
+
+class ProcessAndFailureTests(unittest.TestCase):
+    def test_duplicate_instance_lock_denied(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "run.lock"
+            with probe.held_lock(lock), self.assertRaisesRegex(probe.ProbeError, "existing D22 diagnostic"):
+                with probe.held_lock(lock):
+                    pass
+
+    def test_host_failure_writes_log_and_truthful_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            instance = fixture_instance(root)
+            with mock.patch.object(probe, "cache_base", return_value=root / "cache"), \
+                 mock.patch.object(probe, "check_host", side_effect=probe.ProbeError("WSL2 required")):
+                self.assertEqual(probe.run(instance, virtual=True), 2)
+            state = json.loads((instance / "Logs/d22-status.json").read_text())
+            self.assertEqual(state["stage"], "failed")
+            self.assertFalse(state["verified_normal_ios"])
+            self.assertIn("WSL2 required", state["detail"])
+            self.assertTrue((instance / "Logs" / state["log"]).is_file())
+            self.assertFalse((root / "cache/instances" / instance.name / "owner.json").exists())
+
+    def test_missing_runtime_writes_diagnostic_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            instance = fixture_instance(root)
+            with mock.patch.object(probe, "cache_base", return_value=root / "cache"), \
+                 mock.patch.object(probe, "check_host"), mock.patch.object(probe, "RUNTIME_ROOT", root / "empty"):
+                self.assertEqual(probe.run(instance, virtual=False), 2)
+            status = json.loads((instance / "Logs/d22-status.json").read_text())
+            self.assertEqual(status["stage"], "failed")
+            self.assertIn("runtime kit missing", status["detail"])
+            self.assertFalse(status["virtual_driver_probe"])
+
+    def test_stale_pid_record_without_lock_never_signals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            instance = fixture_instance(root)
+            slot = root / "cache/instances" / instance.name
+            write(slot / "owner.json", json.dumps({"pid": os.getpid()}).encode())
+            with mock.patch.object(probe, "cache_base", return_value=root / "cache"), mock.patch.object(signal, "pidfd_send_signal") as send:
+                self.assertEqual(probe.stop(instance), 0)
+                send.assert_not_called()
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"), "requires Linux pidfd")
+    def test_owned_pidfd_target_only_and_wrong_start_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            instance = fixture_instance(root)
+            slot = root / "cache/instances" / instance.name
+            slot.mkdir(parents=True)
+            script = root / "owner.py"
+            script.write_text('''import fcntl, json, os, pathlib, signal, sys, time
+slot=pathlib.Path(sys.argv[3]); instance=str(pathlib.Path(sys.argv[2]).resolve())
+lock=(slot/'run.lock').open('a'); fcntl.flock(lock, fcntl.LOCK_EX)
+start=pathlib.Path(f'/proc/{os.getpid()}/stat').read_text().rsplit(')',1)[1].split()[19]
+signal.signal(signal.SIGTERM, lambda *args: sys.exit(7))
+(slot/'owner.json').write_text(json.dumps(dict(pid=os.getpid(), instance=instance, launcher=str(pathlib.Path(__file__).resolve()), start=start)))
+time.sleep(30)
+''')
+            child = subprocess.Popen([sys.executable, str(script), "run", str(instance), str(slot)])
+            try:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not (slot / "owner.json").is_file():
+                    time.sleep(0.02)
+                owner = json.loads((slot / "owner.json").read_text())
+                wrong = dict(owner, start="".join(["not-", owner["start"]]))
+                (slot / "owner.json").write_text(json.dumps(wrong))
+                with mock.patch.object(probe, "cache_base", return_value=root / "cache"), mock.patch.object(probe, "__file__", str(script)):
+                    with self.assertRaisesRegex(probe.ProbeError, "PID was reused"):
+                        probe.stop(instance)
+                    self.assertIsNone(child.poll())
+                    (slot / "owner.json").write_text(json.dumps(owner))
+                    self.assertEqual(probe.stop(instance), 0)
+                self.assertEqual(child.wait(timeout=5), 7)
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    child.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    unittest.main()
