@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-QEMU="${1:?usage: d22-handoff-smoke.sh QEMU DEVICE_TREE WORK_DIR}"
+QEMU="${1:?usage: d22-handoff-smoke.sh QEMU DEVICE_TREE WORK_DIR [REAL_KERNELCACHE]}"
 DTB="${2:?missing decoded D22 device tree}"
 WORK="${3:?missing work directory}"
+REAL_KERNEL="${4:-}"
 mkdir -p "$WORK"
 [[ -x "$QEMU" ]] || { echo "D22 QEMU binary is not executable: $QEMU" >&2; exit 2; }
 [[ -s "$DTB" ]] || { echo "Decoded D22 device tree is missing: $DTB" >&2; exit 2; }
+if [[ -n "$REAL_KERNEL" && ! -s "$REAL_KERNEL" ]]; then
+    echo "Real D22 kernelcache is missing or empty: $REAL_KERNEL" >&2
+    exit 2
+fi
 
 KERNEL="$WORK/synthetic-d22-kernelcache"
 RAMDISK="$WORK/empty-ramdisk"
@@ -76,3 +81,30 @@ if ! grep -Fq "[*] arm_load_macho: done" "$WORK/d22-handoff.stdout"; then
 fi
 
 echo "ASTERION_D22_SYNTHETIC_KERNEL_HANDOFF_SUCCESS"
+
+# If CI supplied the real, decompressed ARM64 kernelcache, exercise the same
+# loader with it. Ancillary images remain synthetic because this test isolates
+# the kernelcache mapping/entrypoint handoff; it does not claim an iOS boot.
+if [[ -n "$REAL_KERNEL" ]]; then
+    real_log="$WORK/d22-real-kernel-handoff.stdout"
+    set +e
+    timeout --signal=TERM --kill-after=3s 20s "$QEMU" \
+        -M "d22-idevice,kernelcache=$REAL_KERNEL,devicetree=$DTB,ramdisk=$RAMDISK,trustcache=$TRUSTCACHE,nvram=$NVRAM,bootargs=serial=3,ram-size=$ram_bytes" \
+        -accel tcg,thread=multi,tb-size=256 \
+        -cpu apple-mistral -smp 6 -m 3G \
+        -S -display none -serial "file:$WORK/d22-real-kernel-handoff.log" -monitor none -no-reboot \
+        >"$real_log" 2>&1
+    real_status=$?
+    set -e
+    cat "$real_log"
+    cat "$WORK/d22-real-kernel-handoff.log" 2>/dev/null || true
+    if [[ "$real_status" -ne 124 && "$real_status" -ne 137 ]]; then
+        echo "D22 real-kernel loader smoke exited unexpectedly (status $real_status)." >&2
+        exit 1
+    fi
+    if ! grep -Fq "[*] arm_load_macho: done" "$real_log"; then
+        echo "D22 XNU loader did not complete the real kernelcache handoff." >&2
+        exit 1
+    fi
+    echo "ASTERION_D22_REAL_KERNELCACHE_HANDOFF_SUCCESS"
+fi
