@@ -213,7 +213,7 @@ DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node)
      * bad links/pointers without turning the diagnostic into another crash.
      */
     fprintf(stderr,
-            "ASTERION_D22_PMGR_NODE node=%p nprops=%u properties=%p children=%p\\n",
+            "ASTERION_D22_PMGR_NODE node=%p nprops=%u properties=%p children=%p\n",
             node, node->nprops, node->properties, node->children);
     {
         GList *item = node->properties;
@@ -221,16 +221,16 @@ DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node)
 
         while (item != NULL && item_index < MIN(node->nprops, 64u)) {
             fprintf(stderr,
-                    "ASTERION_D22_PMGR_PROP index=%u list=%p data=%p next=%p prev=%p\\n",
+                    "ASTERION_D22_PMGR_PROP index=%u list=%p data=%p next=%p prev=%p\n",
                     item_index, item, item->data, item->next, item->prev);
             item = item->next;
             item_index++;
         }
-        fprintf(stderr, "ASTERION_D22_PMGR_PROP_COUNT_SEEN=%u\\n", item_index);
+        fprintf(stderr, "ASTERION_D22_PMGR_PROP_COUNT_SEEN=%u\n", item_index);
     }
 
     reg = arm_get_xnu_devicetree_prop(node, "reg");
-    fprintf(stderr, "ASTERION_D22_PMGR_REG_POINTER=%p\\n", reg);
+    fprintf(stderr, "ASTERION_D22_PMGR_REG_POINTER=%p\n", reg);
     g_return_val_if_fail(reg != NULL && reg->length >= 16, NULL);
 
     offset = ldq_le_p(reg->value);
