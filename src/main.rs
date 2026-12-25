@@ -611,7 +611,7 @@ impl AsterionApp {
                         )));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let running = false
+                        let running = false;
                         let booting = self.booting_instance.as_deref() == Some(instance.id.as_str());
                         if false {
                             let label = if booting { "Preparing…" } else if running { "Running" } else { "▶ Boot iOS" };
@@ -652,7 +652,7 @@ impl AsterionApp {
                 ui.label(muted(format!("Device: {} · {}", instance.device_name, instance.soc)));
                 ui.label(muted(format!("Firmware: iOS {} · {}", instance.ios_version, instance.build)));
                 ui.label(muted(format!("Folder: {}", instance.root_dir().display())));
-                let running = false
+                let running = false;
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Open instance folder").clicked() {
                         open_path(&instance.root_dir());
@@ -795,7 +795,7 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Wr
             ui.heading("Virtual instance compatibility");
             status_pill(ui, "NOT AVAILABLE FOR D22 GUEST", true);
             ui.add_space(5.0);
-            ui.label("The current D22 target is a modified Darwin/iOS 16.5 environment running on a generic ARM64 QEMU machine. It does not emulate an A-series iPhone SoC, Secure Enclave, full Apple boot chain or the physical USB/DFU environment.");
+            ui.label("The D22/T8015 machine is a partial Apple-hardware model. A genuine iOS kernel has not booted; BootROM, SEP, USB/DFU and several required platform devices remain incomplete.");
             ui.label("Because of that, physical-device jailbreaks such as palera1n or Dopamine cannot be installed into this virtual machine as though it were a real iPhone. TrollStore and Apple-ID signing workflows are not integrated into this guest either.");
             ui.add_space(8.0);
             ui.add_enabled(false, egui::Button::new("Install signing tool  ·  unavailable for this guest"));
@@ -854,7 +854,7 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Wr
                     ui.label(component);
                 });
             }
-            ui.label(muted("The existing D22 guest still uses generic QEMU virt. These entries are the requirements for the separate Apple T8015 machine; the iPhone X backend is not bootable yet."));
+            ui.label(muted("The D22 QEMU machine is still under development and is not bootable yet."));
         });
 
         ui.add_space(12.0);
