@@ -28,6 +28,9 @@ jobs:
               - 'ci/build-d22-qemu.sh'
               - 'ci/d22-handoff-smoke.sh'
               - 'qemu/run-d22.sh'
+              - 'tools/d22-boot.py'
+              - 'tests/test_d22_boot.py'
+              - 'tests/test_d22_board.py'
               - 'tools/d22-ipsw-extract.py'
               - 'tools/d22-img4-extract.py'
               - 'tools/d22-macho-inspect.py'
@@ -95,8 +98,7 @@ jobs:
           python3 -m py_compile tools/d22-ipsw-extract.py tools/d22-img4-inspect.py tools/d22-img4-extract.py tools/d22-macho-inspect.py
           python3 tools/d22-ipsw-extract.py --help
           python3 tools/d22-img4-extract.py --help
-          python3 -m unittest discover -s tests -p 'test_d22_img4_extract.py' -v
-          python3 -m unittest discover -s tests -p 'test_d22_macho_inspect.py' -v
+          python3 -m unittest discover -s tests -p 'test_d22_*.py' -v
 
       - name: Build pinned D22 QEMU and verify machine registration
         run: bash ci/build-d22-qemu.sh
@@ -139,7 +141,7 @@ jobs:
 
       - name: Extract and decode the real D22 device tree
         run: |
-          python3 tools/d22-ipsw-extract.py "$RUNNER_TEMP/d22-16.5.ipsw" --output "$RUNNER_TEMP/d22-firmware"
+          python3 tools/d22-ipsw-extract.py "$RUNNER_TEMP/d22-16.5.ipsw" --board d22ap --output "$RUNNER_TEMP/d22-firmware"
           .venv/bin/python tools/d22-img4-extract.py "$RUNNER_TEMP/d22-firmware/devicetree.im4p" --lzfse --output "$RUNNER_TEMP/d22-firmware/device-tree.d22ap.bin"
           .venv/bin/python tools/d22-img4-extract.py "$RUNNER_TEMP/d22-firmware/kernelcache.im4p" --lzfse --output "$RUNNER_TEMP/d22-firmware/kernelcache.fat"
           python3 tools/d22-macho-inspect.py "$RUNNER_TEMP/d22-firmware/kernelcache.fat" --extract-arm64 "$RUNNER_TEMP/d22-firmware/kernelcache.arm64" --json "$RUNNER_TEMP/d22-firmware/kernelcache-inspection.json"
@@ -189,7 +191,7 @@ jobs:
       - name: Exercise the D22 XNU loader and firmware handoff
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfdt1 gdb
+          sudo apt-get install -y libfdt1
           chmod +x d22-artifact/bin/qemu-system-aarch64
           bash -n ci/d22-handoff-smoke.sh
           bash ci/d22-handoff-smoke.sh \
