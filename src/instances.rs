@@ -31,12 +31,6 @@ impl Instance {
         self.root_dir().join("Firmware").join("firmware.ipsw")
     }
 
-    pub fn supports_hakios(&self) -> bool {
-        self.product_type == "iPhone10,3"
-            && self.ios_version == "16.5"
-            && self.build == "20F66"
-    }
-
     pub fn qemu_monitor_port(&self) -> u16 {
         let slot = self.id.rsplit('-').next()
             .and_then(|value| value.parse::<u64>().ok())
