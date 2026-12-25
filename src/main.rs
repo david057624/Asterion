@@ -1,4 +1,6 @@
 mod apple_hardware;
+
+use anyhow::Context;
 mod devices;
 mod firmware;
 mod instances;
