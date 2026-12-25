@@ -102,12 +102,14 @@ else
 fi
 printf 'This run cannot validate BootROM, iBoot, USB DFU, SEP or checkm8.\n'
 
+# QEMU treats bare -m integers as MiB even though the machine property
+# is bytes. Qualify the normalized size so both values describe the same RAM.
 exec "$QEMU" \
     -M "d22-idevice,kernelcache=$KERNELCACHE,devicetree=$DEVICETREE,ramdisk=$RAMDISK,trustcache=$TRUSTCACHE,nvram=$NVRAM,bootargs=$BOOTARGS,ram-size=$RAM_BYTES$RAMFB_PROP" \
     -accel "tcg,thread=multi,tb-size=$TB_SIZE" \
     -cpu apple-mistral \
     -smp 6 \
-    -m "$RAM_BYTES" \
+    -m "${RAM_BYTES}B" \
     -display none \
     -serial stdio \
     -monitor none \

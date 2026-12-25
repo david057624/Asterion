@@ -211,6 +211,58 @@ class HostAndFirmwareTests(unittest.TestCase):
                 self.assertEqual((work / "nvram-proxy").stat().st_size, 8192)
 
 
+class RunnerMemoryTests(unittest.TestCase):
+    """Exercise the Linux shell runner's exact QEMU argv, without guest files."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        qemu = root / "qemu-stub"
+        qemu.write_text("#!/usr/bin/env python3\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\n")
+        qemu.chmod(0o755)
+        # Tiny original ARM64 fixture exercises actual Mach-O preflight.
+        fixture = module("runner_fixture", ROOT / "ci/d22-bootfb-smoke.py")
+        write(root / "kernel", fixture.fixture()[0])
+        write(root / "dt"); write(root / "ramdisk"); write(root / "trustcache")
+        write(root / "nvram", bytes(8192))
+        self.env = {key: val for key, val in os.environ.items() if not key.startswith("D22_")}
+        self.env.update(D22_QEMU=str(qemu), D22_KERNELCACHE=str(root / "kernel"),
+                        D22_DEVICETREE=str(root / "dt"), D22_RAMDISK=str(root / "ramdisk"),
+                        D22_TRUSTCACHE=str(root / "trustcache"), D22_NVRAM=str(root / "nvram"))
+
+    def run_helper(self, ram, preview_socket=None):
+        env = self.env.copy()
+        if ram is not None:
+            env["D22_RAM_SIZE"] = ram
+        if preview_socket is not None:
+            env.update(D22_BOOTFB_PREVIEW="1", D22_QMP_SOCKET=str(preview_socket))
+        result = subprocess.run(["bash", str(ROOT / "qemu/run-d22.sh")], cwd=ROOT,
+                                env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout.splitlines()[-1])
+
+    def test_exact_qemu_memory_units_for_default_and_supported_inputs(self):
+        for ram, expected in ((None, 3 * 1024**3), ("1G", 1024**3),
+                              ("1024M", 1024**3), ("1048576K", 1024**3),
+                              ("1073741824", 1024**3), (" 3g ", 3 * 1024**3)):
+            with self.subTest(ram=ram):
+                args = self.run_helper(ram)
+                self.assertEqual(args[args.index("-m") + 1], f"{expected}B")
+                self.assertIn(f"ram-size={expected}", args[args.index("-M") + 1].split(","))
+                self.assertNotIn("-qmp", args)
+
+    def test_preview_uses_same_exact_memory_units_and_private_socket(self):
+        with tempfile.TemporaryDirectory(prefix="asterion-qmp-", dir="/tmp") as tmp:
+            endpoint = Path(tmp) / "qmp.sock"
+            args = self.run_helper("1G", endpoint)
+            self.assertEqual(args[args.index("-m") + 1], "1073741824B")
+            machine = args[args.index("-M") + 1].split(",")
+            self.assertIn("ram-size=1073741824", machine)
+            self.assertIn("ramfb=on", machine)
+            self.assertEqual(args[args.index("-qmp") + 1], f"unix:{endpoint},server=on,wait=off")
+
+
 class ProcessAndFailureTests(unittest.TestCase):
     def test_duplicate_instance_lock_denied(self):
         with tempfile.TemporaryDirectory() as tmp:

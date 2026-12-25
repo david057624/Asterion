@@ -11,6 +11,7 @@ on:
     paths:
       - '.github/workflows/windows-d22-diagnostic.yml'
       - 'qemu/d22-wsl-probe.py'
+      - 'qemu/run-d22.sh'
       - 'qemu/d22_bootfb_preview.py'
       - 'src/d22_runtime.rs'
       - 'ci/package-d22-wsl.py'
