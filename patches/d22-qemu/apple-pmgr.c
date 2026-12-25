@@ -253,15 +253,14 @@ static unsigned apple_pmgr_mark_packed_domains(ApplePMGRState *s,
     return count;
 }
 
-static DeviceState *apple_pmgr_create_window(hwaddr soc_base, XNUDTNode *node,
-    XNUDTProp *reg, XNUDTProp *groups, XNUDTProp *devices, unsigned window)
+static DeviceState *apple_pmgr_create_region(hwaddr soc_base, XNUDTNode *node,
+    XNUDTProp *groups, XNUDTProp *devices, unsigned window,
+    uint64_t offset, uint64_t size, bool auxiliary)
 {
     DeviceState *dev;
     SysBusDevice *bus;
     ApplePMGRState *s;
-    uint64_t offset = ldq_le_p(reg->value + window * PMGR_REG_TUPLE_LEN);
-    uint64_t size = ldq_le_p(reg->value + window * PMGR_REG_TUPLE_LEN + 8);
-    unsigned domains;
+    unsigned domains = 0;
 
     if (size < 4 || (size & 3) || size > 0x100000 ||
         offset > UINT64_MAX - soc_base || size > UINT64_MAX - soc_base - offset) {
@@ -276,21 +275,83 @@ static DeviceState *apple_pmgr_create_window(hwaddr soc_base, XNUDTNode *node,
     s->registers = g_new0(uint32_t, s->register_count);
     s->power_state_register = g_new0(bool, s->register_count);
     memory_region_set_size(&s->iomem, size);
-    if (window == 0) {
-        apple_pmgr_mark_power_domains(s, node);
+    if (!auxiliary) {
+        if (window == 0) {
+            apple_pmgr_mark_power_domains(s, node);
+        }
+        domains = apple_pmgr_mark_packed_domains(s, groups, devices, window);
     }
-    domains = apple_pmgr_mark_packed_domains(s, groups, devices, window);
 
     bus = SYS_BUS_DEVICE(dev);
     sysbus_realize_and_unref(bus, &error_fatal);
     /* The wide DT windows contain more specific peripherals (e.g. WDT).
      * Map as the lower-priority PMGR backing region so a concrete mapped
      * device always keeps its own register semantics. */
-    sysbus_mmio_map_overlap(bus, 0, soc_base + offset, -10);
-    fprintf(stderr, "D22 PMGR window %u: base=0x%" PRIx64
-            ", %u packed power-state registers\n", window,
-            (uint64_t)(soc_base + offset), domains);
+    sysbus_mmio_map_overlap(bus, 0, soc_base + offset, auxiliary ? -20 : -10);
+    if (auxiliary) {
+        fprintf(stderr, "D22 PMGR auxiliary MMIO: base=0x%" PRIx64
+                ", size=0x%" PRIx64 "\n", (uint64_t)(soc_base + offset), size);
+    } else {
+        fprintf(stderr, "D22 PMGR window %u: base=0x%" PRIx64
+                ", %u packed power-state registers\n", window,
+                (uint64_t)(soc_base + offset), domains);
+    }
     return dev;
+}
+
+/*
+ * PMGR's genuine reg table also contains overlapping auxiliary performance
+ * apertures. XNU's fault at 0xfffffff005677c2c translated using QEMU's
+ * guest MMU to physical 0x208e70048 (tuple 6, also contained by tuple 7).
+ * These are real DT-declared ranges, not bridge registers or power-state
+ * groups. Merge aliases so the same register has a single backing store.
+ * Concrete emulated devices and classified PMGR windows keep priority.
+ *
+ * This only retains ordinary register state; thermal/performance counters
+ * and PLL/voltage behavior are not asserted to work.
+ */
+typedef struct PMGRAuxRange {
+    uint64_t start, end;
+} PMGRAuxRange;
+
+static void apple_pmgr_map_auxiliary(hwaddr soc_base, XNUDTNode *node,
+    XNUDTProp *reg, unsigned windows, const bool *used, const bool *bridge)
+{
+    PMGRAuxRange ranges[PMGR_MAX_WINDOWS];
+    unsigned count = 0;
+    for (unsigned window = 0; window < windows; window++) {
+        if (used[window] || bridge[window]) {
+            continue;
+        }
+        uint64_t offset = ldq_le_p(reg->value + window * PMGR_REG_TUPLE_LEN);
+        uint64_t size = ldq_le_p(reg->value + window * PMGR_REG_TUPLE_LEN + 8);
+        if (size < 4 || (offset & 3) || (size & 3) || size > 0x100000 ||
+            offset > UINT64_MAX - soc_base || size > UINT64_MAX - soc_base - offset) {
+            error_report("Invalid T8015 auxiliary MMIO window %u", window);
+            continue;
+        }
+        unsigned pos = count++;
+        while (pos > 0 && ranges[pos - 1].start > offset) {
+            ranges[pos] = ranges[pos - 1];
+            pos--;
+        }
+        ranges[pos] = (PMGRAuxRange){ offset, offset + size };
+    }
+    for (unsigned i = 0; i < count; ) {
+        uint64_t start = ranges[i].start, end = ranges[i].end;
+        unsigned first = i++;
+        while (i < count && ranges[i].start <= end) {
+            end = MAX(end, ranges[i].end);
+            i++;
+        }
+        /* Keep the emulation bounded, even on malformed guest DT data. */
+        if (end - start > 0x100000) {
+            error_report("D22 PMGR merged auxiliary aperture too large");
+            continue;
+        }
+        apple_pmgr_create_region(soc_base, node, NULL, NULL, first,
+                                 start, end - start, true);
+    }
 }
 
 DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node)
@@ -298,6 +359,7 @@ DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node)
     DeviceState *first = NULL;
     XNUDTProp *reg, *groups, *devices, *bridges, *bridge_index, *optional;
     bool used[PMGR_MAX_WINDOWS] = { true };
+    bool bridge_windows[PMGR_MAX_WINDOWS] = { false };
     unsigned windows;
 
     g_return_val_if_fail(node != NULL, NULL);
@@ -336,6 +398,7 @@ DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node)
         if (count <= 32 && start < windows && count <= windows - start) {
             for (unsigned bridge = 0; bridge < count; bridge++) {
                 char property[32];
+                bridge_windows[start + bridge] = true;
                 g_snprintf(property, sizeof(property), "bridge-settings-%u", bridge);
                 if (!(optional_mask & (1u << bridge)) ||
                     arm_get_xnu_devicetree_prop(node, property)) {
@@ -347,17 +410,19 @@ DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node)
         }
     }
 
-    /* Map only the main window, power-state groups and explicitly
-     * described bridge apertures. Other tuples can expose unrelated
-     * physical devices and must not acquire generic emulation. */
+    /* Map classified power-state and bridge windows first. Any remaining
+     * DT-declared auxiliary register ranges get lower-priority backing. */
     for (unsigned window = 0; window < windows; window++) {
         if (used[window]) {
-            DeviceState *dev = apple_pmgr_create_window(soc_base, node, reg,
-                                                       groups, devices, window);
+            uint64_t offset = ldq_le_p(reg->value + window * PMGR_REG_TUPLE_LEN);
+            uint64_t size = ldq_le_p(reg->value + window * PMGR_REG_TUPLE_LEN + 8);
+            DeviceState *dev = apple_pmgr_create_region(soc_base, node,
+                groups, devices, window, offset, size, false);
             if (window == 0) {
                 first = dev;
             }
         }
     }
+    apple_pmgr_map_auxiliary(soc_base, node, reg, windows, used, bridge_windows);
     return first;
 }

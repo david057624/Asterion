@@ -57,6 +57,7 @@ def test_bridge(address):
 
 test_bridge(0x21c000000)  # bridge 0, reg tuple 19
 test_bridge(0x226000000)  # bridge 12, reg tuple 31
+test_bridge(0x208e70048) # exact guest-physical address from real XNU fault; auxiliary tuple 6
 emit(0x14000001)        # branch to a distinct success block
 passed = len(code)
 emit(0xd503207f)        # success: WFI
@@ -99,6 +100,7 @@ if [[ "$pmgr_status" -ne 124 && "$pmgr_status" -ne 137 ]] ||
 fi
 echo "ASTERION_D22_PMGR_TWO_WINDOWS_TESTED"
 echo "ASTERION_D22_PMGR_BRIDGE_MMIO_TESTED"
+echo "ASTERION_D22_PMGR_AUX_MMIO_TESTED"
 
 DEV_DTB="$WORK/d22-virtual-nonce.dtb"
 python3 "$REPO/tools/d22-virtual-boot-context.py" "$DTB" --output "$DEV_DTB" --virtual-bridges --virtual-fixed-opp
@@ -110,12 +112,13 @@ cp "$WORK/nvram-proxy" "$WORK/d22-virtual-nonce.nvram"
 set +e
 (
     ulimit -f 65536
-    timeout --signal=TERM --kill-after=3s 90s "$QEMU" \
+    python3 "$REPO/tools/d22-qmp-diagnostic.py" \
+        --serial "$WORK/d22-driver-execution.serial" \
+        --host-log "$WORK/d22-driver-execution.stdout" --seconds 90 -- "$QEMU" \
         -M "d22-idevice,kernelcache=$KERNEL,devicetree=$DEV_DTB,ramdisk=$WORK/empty-ramdisk,trustcache=$WORK/synthetic-trustcache,nvram=$WORK/d22-virtual-nonce.nvram,bootargs=serial=3,ram-size=3221225472" \
         -accel tcg,thread=multi,tb-size=256 -cpu apple-mistral -smp 6 -m 3G \
         -display none -serial "file:$WORK/d22-driver-execution.serial" -monitor none -no-reboot \
-        -d guest_errors,unimp -D "$WORK/d22-driver-execution.trace" \
-        >"$WORK/d22-driver-execution.stdout" 2>&1
+        -d guest_errors,unimp -D "$WORK/d22-driver-execution.trace"
 )
 status=$?
 set -e

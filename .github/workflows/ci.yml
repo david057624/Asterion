@@ -30,6 +30,7 @@ jobs:
               - 'ci/d22-driver-smoke.sh'
               - 'tools/d22-virtual-boot-context.py'
               - 'tools/d22-prepare-restore.py'
+              - 'tools/d22-qmp-diagnostic.py'
               - 'tests/test_d22_prepare_restore.py'
               - 'tests/test_d22_virtual_boot_context.py'
               - 'docs/boot-integration.md'
