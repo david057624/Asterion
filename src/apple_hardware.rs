@@ -1,7 +1,6 @@
 //! Hardware identity and implementation gates for Asterion's Apple-device backend.
 //!
-//! The current iOS guest is still HakiOS on QEMU's generic `virt` machine.
-//! These constants describe the intended iPhone X target; they do not claim
+//! //! These constants describe the intended iPhone X target; they do not claim
 //! that Asterion already emulates these components.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,7 +141,7 @@ const fn const_str_eq(left: &str, right: &str) -> bool {
 pub const T8015_MACHINE_IMPLEMENTED: bool = false;
 
 /// Returns how many required hardware blocks are implemented and verified.
-/// Nothing in the current generic-virt backend qualifies.
+/// The D22 QEMU baseline is still under development and has no verified iOS boot.
 pub const fn implemented_component_count() -> usize {
     0
 }
@@ -158,7 +157,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn target_matches_the_existing_hakios_firmware_identity() {
+    fn target_matches_the_d22_firmware_identity() {
         assert_eq!(IPHONE_X.product_type, "iPhone10,3");
         assert_eq!(IPHONE_X.board_id, "d22ap");
         assert_eq!(IPHONE_X.firmware_version, "16.5");
