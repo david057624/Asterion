@@ -337,20 +337,23 @@ static void aarch64_apple_ipi_countdown_write(CPUARMState *env,
 }
 
 static const ARMCPRegInfo apple_a11_cp_reginfo[] = {
+    /* These callbacks use shared AIC/timer device state. ARM_CP_IO makes
+     * QEMU's TCG cpreg helpers hold the device I/O mutex, including cross-core
+     * IRQ updates, rather than doing unlocked I/O from a vCPU thread. */
     /* A11 has the GLOBAL fast-IPI register; LOCAL is not implemented. */
     { .name = "SYS_APL_IPI_RR_GLOBAL_EL1", .state = ARM_CP_STATE_AA64,
       .opc0 = 3, .opc1 = 5, .crn = 15, .crm = 0, .opc2 = 1,
-      .access = PL1_RW, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+      .access = PL1_RW, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE | ARM_CP_IO,
       .readfn = aarch64_apple_ipi_global_read,
       .writefn = aarch64_apple_ipi_global_write },
     { .name = "SYS_APL_IPI_SR_EL1", .state = ARM_CP_STATE_AA64,
       .opc0 = 3, .opc1 = 5, .crn = 15, .crm = 1, .opc2 = 1,
-      .access = PL1_RW, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+      .access = PL1_RW, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE | ARM_CP_IO,
       .readfn = aarch64_apple_ipi_status_read,
       .writefn = aarch64_apple_ipi_status_write },
     { .name = "SYS_APL_IPI_CR_EL1", .state = ARM_CP_STATE_AA64,
       .opc0 = 3, .opc1 = 5, .crn = 15, .crm = 3, .opc2 = 1,
-      .access = PL1_RW, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+      .access = PL1_RW, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE | ARM_CP_IO,
       .readfn = aarch64_apple_ipi_countdown_read,
       .writefn = aarch64_apple_ipi_countdown_write },
     REGINFO_SENTINEL
@@ -424,6 +427,51 @@ if registry_old in cpu64:
 elif registry_new not in cpu64:
     raise SystemExit("Could not register the Apple CPU identity profiles")
 cpu64_path.write_text(cpu64)
+
+# The pinned generic v8 table installs NEW_REG_16 at CPU realization, after
+# the Apple initfn, and ARM_CP_OVERRIDE permits the second definition to win.
+# Preserve that legacy raw register on other CPU types while retaining the
+# actual Apple IPI_SR W1C callback on Mistral and Monsoon.
+helper_path = cpu64_path.with_name("helper.c")
+helper = helper_path.read_text()
+legacy = '''    { .name = "NEW_REG_16", .state = ARM_CP_STATE_AA64,
+      .opc0 = 3, .opc1 = 5, .crn = 15, .crm = 1, .opc2 = 1,
+      .resetvalue = 0,
+      .access = PL1_RW, .fieldoffset = offsetof(CPUARMState, cp15.op0_3__op1_5__crn_15__crm_1__op2_1) },
+'''
+legacy_end = '''    REGINFO_SENTINEL
+};
+
+/* Used to describe the behaviour of EL2 regs when EL2 does not exist.  */'''
+separated = '''    REGINFO_SENTINEL
+};
+
+/* Preserve the pinned upstream raw legacy register for non-D22 CPU models.
+ * The two Apple profiles implement the same encoding as actual IPI_SR, with
+ * a write-one-to-clear callback. Do not replace that callback at realize. */
+static const ARMCPRegInfo d22_legacy_ipi_sr_reginfo[] = {
+    { .name = "NEW_REG_16", .state = ARM_CP_STATE_AA64,
+      .opc0 = 3, .opc1 = 5, .crn = 15, .crm = 1, .opc2 = 1,
+      .resetvalue = 0,
+      .access = PL1_RW, .fieldoffset = offsetof(CPUARMState, cp15.op0_3__op1_5__crn_15__crm_1__op2_1) },
+    REGINFO_SENTINEL
+};
+
+/* Used to describe the behaviour of EL2 regs when EL2 does not exist.  */'''
+register_anchor = '        define_arm_cp_regs(cpu, v8_cp_reginfo);'
+register_legacy = '''        define_arm_cp_regs(cpu, v8_cp_reginfo);
+        if (strcmp(object_get_typename(OBJECT(cpu)),
+                   ARM_CPU_TYPE_NAME("apple-mistral")) != 0 &&
+            strcmp(object_get_typename(OBJECT(cpu)),
+                   ARM_CPU_TYPE_NAME("apple-monsoon")) != 0) {
+            define_arm_cp_regs(cpu, d22_legacy_ipi_sr_reginfo);
+        }'''
+if helper.count(legacy + legacy_end) == 1 and helper.count(register_anchor) == 1:
+    helper = helper.replace(legacy + legacy_end, separated, 1)
+    helper = helper.replace(register_anchor, register_legacy, 1)
+elif separated not in helper or register_legacy not in helper:
+    raise SystemExit("Could not uniquely separate conflicting generic IPI_SR encoding")
+helper_path.write_text(helper)
 
 header = machine_header_path.read_text()
 if "ARMCPU *cpus[6];" not in header:
