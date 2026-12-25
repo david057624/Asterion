@@ -47,7 +47,7 @@ image = header + segment + thread
 image += b"\0" * (file_offset - len(image))
 image += struct.pack("<I", 0xD503207F)  # AArch64 WFI
 kernel.write_bytes(image)
-ramdisk.write_bytes(b"\\0" * 4096)
+ramdisk.write_bytes(bytes(4096))
 trustcache.write_bytes(b"\0" * 32)
 nvram.write_bytes(b"\0" * 8192)
 PY
