@@ -49,7 +49,7 @@ The current Asterion CI build replaces upstream `apple-aic.c` with `patches/d22-
 
 The tree declares `/device-tree/arm-io/pmgr` with `compatible = pmgr1,t8015` and a 512-byte `reg` property (32 64-bit base/size pairs under the D22 parser's interpretation). It also contains CPU power-gating, clock-gating, frequency, bridge and voltage properties.
 
-The PMGR is a critical dependency for bringing the five waiting cores out of reset and supporting cluster power/idle transitions. The current D22 QEMU machine does not implement a T8015 PMGR. Implementing the PMGR/clock/reset path is therefore ahead of general peripherals in the boot priority list.
+The PMGR is a critical dependency for bringing the five waiting cores out of reset and supporting cluster power/idle transitions. The current D22 QEMU build now includes an experimental T8015 PMGR MMIO model for the two declared windows. It exposes register storage and a simplified target-to-actual power-state transition; it does not physically gate clocks, assert/deassert reset lines, or switch power rails. The model is not yet validated against XNU register traces and is not sufficient on its own to start the secondary CPUs. Clock/reset sequencing and hardware-accurate domain semantics remain required for a stable boot.
 
 ## USB and DFU-relevant hardware
 
