@@ -352,6 +352,8 @@ new_cpu_block = """    // Instantiate the documented T8015 six-core topology. Th
         Object *cpuobj = object_new(model);
         ARMCPU *apple_cpu = ARM_CPU(cpuobj);
         CPUState *apple_cs = CPU(apple_cpu);
+        /* QEMU's CPU list and AIC routing use this stable logical index. */
+        apple_cs->cpu_index = cpu_index;
 
         object_property_set_link(cpuobj, "memory", OBJECT(sysmem),
                                  &error_abort);
