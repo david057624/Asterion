@@ -28,6 +28,12 @@ jobs:
               - 'ci/build-d22-qemu.sh'
               - 'ci/d22-handoff-smoke.sh'
               - 'ci/d22-driver-smoke.sh'
+              - 'ci/d22-cpu-start-fixture.py'
+              - 'ci/d22-cpu-start-smoke.sh'
+              - 'ci/d22-restore-smoke.sh'
+              - 'tools/d22-restore-range.py'
+              - 'tools/d22-restore-report.py'
+              - 'tests/test_d22_restore_ci.py'
               - 'tools/d22-virtual-boot-context.py'
               - 'tools/d22-prepare-restore.py'
               - 'tools/d22-qmp-diagnostic.py'
@@ -106,6 +112,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_d22_macho_inspect.py' -v
           python3 -m unittest discover -s tests -p 'test_d22_virtual_boot_context.py' -v
           python3 -m unittest discover -s tests -p 'test_d22_prepare_restore.py' -v
+          python3 -m unittest discover -s tests -p 'test_d22_restore_ci.py' -v
 
       - name: Build pinned D22 QEMU and verify machine registration
         run: bash ci/build-d22-qemu.sh
@@ -217,6 +224,14 @@ jobs:
             "$RUNNER_TEMP/d22-handoff" \
             "$GITHUB_WORKSPACE/firmware-artifact/kernelcache.arm64"
 
+      - name: Exercise synthetic D22 secondary CPU cold-start requests
+        run: |
+          bash -n ci/d22-cpu-start-smoke.sh
+          bash ci/d22-cpu-start-smoke.sh \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
+            "$RUNNER_TEMP/d22-handoff/cpu-start"
+
       - name: Exercise genuine XNU in development-only virtual boot context
         run: |
           bash -n ci/d22-driver-smoke.sh
@@ -234,3 +249,101 @@ jobs:
           path: ${{ runner.temp }}/d22-handoff/
           if-no-files-found: warn
           retention-days: 14
+
+  d22-restore-observe:
+    name: Observe genuine D22 restore ramdisk (diagnostic, not boot certification)
+    needs: [detect-changes, d22-qemu-baseline, d22-firmware-assets]
+    if: >-
+      always() &&
+      needs.detect-changes.result == 'success' &&
+      needs.d22-qemu-baseline.result == 'success' &&
+      needs.d22-firmware-assets.result == 'success'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out Asterion
+        uses: actions/checkout@v4
+
+      - name: Download D22 QEMU build
+        uses: actions/download-artifact@v4
+        with:
+          name: asterion-d22-qemu-build
+          path: d22-artifact
+
+      - name: Download full-IPSW-verified firmware metadata and decoded inputs
+        uses: actions/download-artifact@v4
+        with:
+          name: asterion-d22-firmware-assets
+          path: firmware-artifact
+
+      - name: Install QEMU runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfdt1 libaio1 liblzo2-2 libjpeg-turbo8
+          chmod +x d22-artifact/bin/qemu-system-aarch64
+
+      - name: Retrieve official restore components only (validated Range and digest)
+        run: |
+          python3 tools/d22-restore-range.py \
+            --metadata "$GITHUB_WORKSPACE/firmware-artifact/buildmanifest-metadata.json" \
+            --output "$RUNNER_TEMP/d22-restore-raw" \
+            --report "$RUNNER_TEMP/d22-restore-fetch.json"
+          python3 tools/d22-prepare-restore.py "$RUNNER_TEMP/d22-restore-raw" \
+            --output "$RUNNER_TEMP/d22-restore-prepared"
+
+      - name: Capture genuine restore XNU root and userspace milestones
+        env:
+          D22_RESTORE_SECONDS: "180"
+          # Diagnostic capture only until genuine PID 1 has been observed.
+          # Set to 1 when explicitly promoting the restore-userspace gate.
+          D22_REQUIRE_RESTORE_USERSPACE: "0"
+        run: |
+          bash -n ci/d22-restore-smoke.sh
+          bash ci/d22-restore-smoke.sh \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
+            "$GITHUB_WORKSPACE/firmware-artifact/kernelcache.arm64" \
+            "$RUNNER_TEMP/d22-restore-prepared" \
+            "$RUNNER_TEMP/d22-restore-log" \
+            "$GITHUB_WORKSPACE/firmware-artifact/restore-inputs.json"
+
+      - name: Summarize genuine restore evidence (not normal iOS boot)
+        if: always()
+        run: |
+          python3 - <<'PY_SUMMARY'
+          import json, os
+          from pathlib import Path
+          report = Path(os.environ["RUNNER_TEMP"]) / "d22-restore-log/restore-milestones.json"
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("## Genuine D22 restore diagnostic\n\n")
+              if report.is_file():
+                  r = json.loads(report.read_text())
+                  summary.write(f"- Highest observed milestone: `{r['highest_observed_milestone']}`\n")
+                  summary.write(f"- Root mount: `{r['root_mount_status']}`\n")
+                  summary.write(f"- Restore userspace observed: **{r['restore_userspace_observed']}**\n")
+                  summary.write(f"- Early Ignition PID1 observed: **{r['early_ignition_pid1_observed']}**\n")
+                  summary.write(f"- Launchd PID1 observed: **{r['launchd_pid1_observed']}**\n")
+                  summary.write(f"- Restore service process observed: **{r['restore_service_process_observed']}**\n")
+                  summary.write(f"- Guest panic observed: **{'guest_panic' in r['observations']}**\n")
+              else:
+                  summary.write("Diagnostic report missing; inspect job errors.\n")
+              summary.write("- **Normal iOS/SpringBoard and Apple-signed boot are not verified.**\n")
+          PY_SUMMARY
+
+      - name: Upload only genuine restore diagnostic logs and metadata
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: asterion-d22-restore-diagnostic
+          # Do NOT upload the raw/decoded ramdisk, trust caches, NVRAM or
+          # ephemeral development DT. Explicit metadata/log allowlist only.
+          path: |
+            ${{ runner.temp }}/d22-restore-fetch.json
+            ${{ runner.temp }}/d22-restore-log/restore-inputs.json
+            ${{ runner.temp }}/d22-restore-log/restore.serial
+            ${{ runner.temp }}/d22-restore-log/restore.stdout
+            ${{ runner.temp }}/d22-restore-log/restore.trace
+            ${{ runner.temp }}/d22-restore-log/restore-milestones.json
+          if-no-files-found: warn
+          retention-days: 14
+

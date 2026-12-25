@@ -180,6 +180,51 @@ machine_path.write_text(machine)
 PYCORESIGHT
 echo "Installed DT CPU CoreSight software-lock pairs (no debug/trace port)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
+# The genuine XNU kernel issues a flat per-CPU cold-start mask through
+# PMGR. Instantiate only this DT-derived RVBAR/start register overlay.
+install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-t8015-cpu-start.c" \
+    "$SOURCE_DIR/hw/arm/apple-t8015-cpu-start.c"
+install -D -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-t8015-cpu-start.h" \
+    "$SOURCE_DIR/include/hw/arm/apple-t8015-cpu-start.h"
+
+python3 - "$SOURCE_DIR/hw/arm/meson.build" "$SOURCE_DIR/hw/arm/t8015-idevice.c" <<'PYCPUSTART'
+from pathlib import Path
+import sys
+
+meson_path, machine_path = map(Path, sys.argv[1:3])
+meson = meson_path.read_text()
+apple_line = "arm_ss.add(files('apple-t8015-cpu-start.c'))"
+if apple_line not in meson:
+    marker = "arm_ss.add(files('t8015-idevice.c'), fdt)"
+    if meson.count(marker) != 1:
+        raise SystemExit("Could not uniquely locate D22 target CPU-start registration")
+    meson = meson.replace(marker, marker + "\n" + apple_line, 1)
+meson_path.write_text(meson)
+
+machine = machine_path.read_text()
+include_line = '#include "hw/arm/apple-t8015-cpu-start.h"'
+if include_line not in machine:
+    marker = '#include "hw/misc/apple-pmgr.h"'
+    if machine.count(marker) != 1:
+        raise SystemExit("Could not uniquely locate D22 PMGR include")
+    machine = machine.replace(marker, marker + "\n" + include_line, 1)
+
+# All PMGR backing regions have been mapped here. CPU overlay wins only
+# for its explicitly modelled 8-byte registers, and CPU0 stays on the
+# board's existing direct-entry reset callback.
+marker = '    d22_create_aic(s, arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io/aic"));'
+call = """    if (!apple_t8015_cpu_start_create(OBJECT(machine), sysmem, devicetree,
+                                      s->cpus, 6, s->pc_pa, &error_fatal)) {
+        exit(1);
+    }"""
+if "apple_t8015_cpu_start_create(" not in machine:
+    if machine.count(marker) != 1:
+        raise SystemExit("Could not uniquely locate D22 CPU-start init point")
+    machine = machine.replace(marker, call + "\n" + marker, 1)
+machine_path.write_text(machine)
+PYCPUSTART
+echo "Installed DT-driven T8015 cold-start/RVBAR overlays." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
 # Install the T8015 three-channel watchdog with its WD0 bark interrupt.
 install -m 0644 "$GITHUB_WORKSPACE/patches/d22-qemu/apple-t8015-wdt.c" \
     "$SOURCE_DIR/hw/misc/apple-t8015-wdt.c"
@@ -671,7 +716,7 @@ for old, new in markers:
         raise SystemExit(f"Could not instrument D22 machine stage: {old[:80]}")
 path.write_text(source)
 PY
-echo "Installed Apple MIDR CPU identities and six-core T8015 MPIDR topology (secondary CPUs parked)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+echo "Installed Apple MIDR CPU identities and six-core T8015 MPIDR topology (secondary CPUs parked until requested)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
 # Harden the legacy direct-kernel loader: reject missing/truncated firmware
 # cleanly and bound the Mach-O header search to the supplied file.
