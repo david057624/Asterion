@@ -508,11 +508,9 @@ elif new_cpu_block not in machine:
     raise SystemExit("Could not locate original single-CPU D22 initialization block")
 
 old_timer = """    qdev_connect_gpio_out(cpudev, GTIMER_VIRT, qdev_get_gpio_in(cpudev, ARM_CPU_FIQ));"""
-new_timer = """    for (cpu_index = 0; cpu_index < 6; cpu_index++) {
-        DeviceState *cpu_device = DEVICE(s->cpus[cpu_index]);
-        qdev_connect_gpio_out(cpu_device, GTIMER_VIRT,
-                              qdev_get_gpio_in(cpu_device, ARM_CPU_FIQ));
-    }"""
+# Wire timer and AIC together below; each CPU FIQ has two independent
+# level sources and must not be connected directly to both producers.
+new_timer = "    /* Virtual timer FIQ is connected alongside AIC in d22_create_aic. */"
 if old_timer in machine:
     machine = machine.replace(old_timer, new_timer, 1)
 elif new_timer not in machine:
@@ -669,6 +667,12 @@ import sys
 
 path = Path(sys.argv[1])
 source = path.read_text()
+irq_header = '#include "hw/or-irq.h"'
+if irq_header not in source:
+    anchor = '#include "hw/arm/apple-aic.h"'
+    if source.count(anchor) != 1:
+        raise SystemExit("Could not uniquely locate D22 AIC include")
+    source = source.replace(anchor, anchor + "\n" + irq_header, 1)
 source = source.replace(
     "create_apple_aic(s->soc_base_pa, 1, node)",
     "create_apple_aic(s->soc_base_pa, 6, node)",
@@ -676,8 +680,19 @@ source = source.replace(
 )
 old = """    qdev_connect_gpio_out(DEVICE(aic), 0, qdev_get_gpio_in(DEVICE(s->cpu), ARM_CPU_FIQ));"""
 new = """    for (unsigned int cpu = 0; cpu < 6; cpu++) {
-        qdev_connect_gpio_out(DEVICE(aic), cpu,
-                              qdev_get_gpio_in(DEVICE(s->cpus[cpu]), ARM_CPU_FIQ));
+        DeviceState *cpudev = DEVICE(s->cpus[cpu]);
+        DeviceState *fiq_or = qdev_new(TYPE_OR_IRQ);
+
+        /* Both are level-triggered FIQ sources. A deassert from either
+         * must not clear the other producer's still-pending interrupt.
+         * QEMU's standard OR_IRQ retains each independent input level.
+         */
+        object_property_add_child(OBJECT(s), "cpu-fiq[*]", OBJECT(fiq_or));
+        object_property_set_int(OBJECT(fiq_or), "num-lines", 2, &error_abort);
+        qdev_realize_and_unref(fiq_or, NULL, &error_fatal);
+        qdev_connect_gpio_out(fiq_or, 0, qdev_get_gpio_in(cpudev, ARM_CPU_FIQ));
+        qdev_connect_gpio_out(DEVICE(aic), cpu, qdev_get_gpio_in(fiq_or, 0));
+        qdev_connect_gpio_out(cpudev, GTIMER_VIRT, qdev_get_gpio_in(fiq_or, 1));
     }"""
 if old in source:
     source = source.replace(old, new, 1)

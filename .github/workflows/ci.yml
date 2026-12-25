@@ -31,6 +31,7 @@ jobs:
               - 'ci/d22-bootfb-smoke.py'
               - 'ci/d22-cpu-start-fixture.py'
               - 'ci/d22-cpu-start-smoke.sh'
+              - 'ci/d22-fiq-overlap-smoke.py'
               - 'ci/d22-restore-smoke.sh'
               - 'tools/d22-restore-range.py'
               - 'tools/d22-restore-report.py'
@@ -239,6 +240,26 @@ jobs:
             "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
             "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
             "$RUNNER_TEMP/d22-handoff/cpu-start"
+
+      - name: Verify independent T8015 AIC and virtual timer FIQ levels (synthetic)
+        run: |
+          logs="$RUNNER_TEMP/d22-handoff/fiq-overlap"
+          work="$RUNNER_TEMP/d22-fiq-overlap-work"
+          mkdir -p "$logs" "$work"
+          retain_fiq_logs() {
+            for case in idle-aic-update timer-then-ipi-clear ipi-then-timer-clear; do
+              for name in result.json host.stdout guest.trace; do
+                if [[ -f "$work/$case/$name" ]]; then
+                  cp "$work/$case/$name" "$logs/$case-$name"
+                fi
+              done
+            done
+          }
+          trap retain_fiq_logs EXIT
+          python3 ci/d22-fiq-overlap-smoke.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
+            "$work"
 
       - name: Verify opt-in D22 guest-RAM scanout and disabled defaults (synthetic)
         run: |
