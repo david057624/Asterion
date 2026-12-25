@@ -251,6 +251,7 @@ static void apple_pmgr_mark_power_domains(ApplePMGRState *s, XNUDTNode *node)
 #define PMGR_DEVICE_LEN 48
 #define PMGR_FLAG_VIRTUAL 0x10
 #define PMGR_REG_TUPLE_LEN 16
+#define PMGR_BUS_RANGE_LEN 24
 #define PMGR_MAX_WINDOWS 64
 
 static unsigned apple_pmgr_mark_packed_domains(ApplePMGRState *s,
@@ -290,9 +291,48 @@ static unsigned apple_pmgr_mark_packed_domains(ApplePMGRState *s,
     return count;
 }
 
-static DeviceState *apple_pmgr_create_region(hwaddr soc_base, XNUDTNode *node,
+/* Apple arm-io ranges are little-endian child/parent/size triples.
+ * T8015 has a normal offset window plus an identity-mapped high aperture.
+ * Blindly adding soc_base to tuple 29 relocates 0x60c000000 incorrectly.
+ */
+static bool apple_pmgr_translate_range(XNUDTProp *ranges, uint64_t offset,
+                                       uint64_t size, hwaddr *physical)
+{
+    bool found = false;
+    if (!ranges || !ranges->length || ranges->length % PMGR_BUS_RANGE_LEN ||
+        size < 4 || (size & 3) || (offset & 3) || size > 0x100000 ||
+        size > UINT64_MAX - offset) {
+        return false;
+    }
+    for (unsigned i = 0; i < ranges->length; i += PMGR_BUS_RANGE_LEN) {
+        const uint8_t *entry = ranges->value + i;
+        uint64_t child = ldq_le_p(entry);
+        uint64_t parent = ldq_le_p(entry + 8);
+        uint64_t length = ldq_le_p(entry + 16);
+        uint64_t delta, translated;
+
+        if (offset < child) {
+            continue;
+        }
+        delta = offset - child;
+        if (delta >= length || size > length - delta ||
+            delta > UINT64_MAX - parent) {
+            continue;
+        }
+        translated = parent + delta;
+        if ((translated & 3) || size > UINT64_MAX - translated ||
+            (found && *physical != translated)) {
+            return false;
+        }
+        *physical = translated;
+        found = true;
+    }
+    return found;
+}
+
+static DeviceState *apple_pmgr_create_region(hwaddr physical, XNUDTNode *node,
     XNUDTProp *groups, XNUDTProp *devices, unsigned window,
-    uint64_t offset, uint64_t size, bool auxiliary)
+    uint64_t size, bool auxiliary)
 {
     DeviceState *dev;
     SysBusDevice *bus;
@@ -300,9 +340,9 @@ static DeviceState *apple_pmgr_create_region(hwaddr soc_base, XNUDTNode *node,
     unsigned domains = 0;
 
     if (size < 4 || (size & 3) || size > 0x100000 ||
-        offset > UINT64_MAX - soc_base || size > UINT64_MAX - soc_base - offset) {
-        error_report("Invalid T8015 PMGR window %u: offset=0x%" PRIx64
-                     " size=0x%" PRIx64, window, offset, size);
+        (physical & 3) || size > UINT64_MAX - physical) {
+        error_report("Invalid T8015 PMGR window %u: physical=0x%" PRIx64
+                     " size=0x%" PRIx64, window, (uint64_t)physical, size);
         return NULL;
     }
     dev = qdev_new(TYPE_APPLE_T8015_PMGR);
@@ -326,7 +366,7 @@ static DeviceState *apple_pmgr_create_region(hwaddr soc_base, XNUDTNode *node,
          * unclassified registers; model only this confirmed handshake.
          * Keep the observed virtual reset value (off) until requested.
          */
-        if (window == 0 && offset == 0x32000000 &&
+        if (window == 0 && physical == 0x232000000 &&
             size >= T8015_PMGR_AUX_PS_OFFSET + 4) {
             unsigned index = T8015_PMGR_AUX_PS_OFFSET / 4;
             if (!s->power_state_register[index]) {
@@ -341,14 +381,14 @@ static DeviceState *apple_pmgr_create_region(hwaddr soc_base, XNUDTNode *node,
     /* The wide DT windows contain more specific peripherals (e.g. WDT).
      * Map as the lower-priority PMGR backing region so a concrete mapped
      * device always keeps its own register semantics. */
-    sysbus_mmio_map_overlap(bus, 0, soc_base + offset, auxiliary ? -20 : -10);
+    sysbus_mmio_map_overlap(bus, 0, physical, auxiliary ? -20 : -10);
     if (auxiliary) {
         fprintf(stderr, "D22 PMGR auxiliary MMIO: base=0x%" PRIx64
-                ", size=0x%" PRIx64 "\n", (uint64_t)(soc_base + offset), size);
+                ", size=0x%" PRIx64 "\n", (uint64_t)physical, size);
     } else {
         fprintf(stderr, "D22 PMGR window %u: base=0x%" PRIx64
                 ", %u packed power-state registers\n", window,
-                (uint64_t)(soc_base + offset), domains);
+                (uint64_t)physical, domains);
     }
     return dev;
 }
@@ -368,7 +408,7 @@ typedef struct PMGRAuxRange {
     uint64_t start, end;
 } PMGRAuxRange;
 
-static void apple_pmgr_map_auxiliary(hwaddr soc_base, XNUDTNode *node,
+static void apple_pmgr_map_auxiliary(XNUDTProp *bus_ranges, XNUDTNode *node,
     XNUDTProp *reg, unsigned windows, const bool *used, const bool *bridge)
 {
     PMGRAuxRange ranges[PMGR_MAX_WINDOWS];
@@ -379,17 +419,17 @@ static void apple_pmgr_map_auxiliary(hwaddr soc_base, XNUDTNode *node,
         }
         uint64_t offset = ldq_le_p(reg->value + window * PMGR_REG_TUPLE_LEN);
         uint64_t size = ldq_le_p(reg->value + window * PMGR_REG_TUPLE_LEN + 8);
-        if (size < 4 || (offset & 3) || (size & 3) || size > 0x100000 ||
-            offset > UINT64_MAX - soc_base || size > UINT64_MAX - soc_base - offset) {
+        hwaddr physical;
+        if (!apple_pmgr_translate_range(bus_ranges, offset, size, &physical)) {
             error_report("Invalid T8015 auxiliary MMIO window %u", window);
             continue;
         }
         unsigned pos = count++;
-        while (pos > 0 && ranges[pos - 1].start > offset) {
+        while (pos > 0 && ranges[pos - 1].start > physical) {
             ranges[pos] = ranges[pos - 1];
             pos--;
         }
-        ranges[pos] = (PMGRAuxRange){ offset, offset + size };
+        ranges[pos] = (PMGRAuxRange){ physical, physical + size };
     }
     for (unsigned i = 0; i < count; ) {
         uint64_t start = ranges[i].start, end = ranges[i].end;
@@ -403,20 +443,24 @@ static void apple_pmgr_map_auxiliary(hwaddr soc_base, XNUDTNode *node,
             error_report("D22 PMGR merged auxiliary aperture too large");
             continue;
         }
-        apple_pmgr_create_region(soc_base, node, NULL, NULL, first,
-                                 start, end - start, true);
+        apple_pmgr_create_region(start, node, NULL, NULL, first,
+                                 end - start, true);
     }
 }
 
-DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node)
+DeviceState *apple_pmgr_create(XNUDTNode *arm_io, XNUDTNode *node)
 {
     DeviceState *first = NULL;
     XNUDTProp *reg, *groups, *devices, *bridges, *bridge_index, *optional;
+    XNUDTProp *bus_ranges;
     bool used[PMGR_MAX_WINDOWS] = { true };
     bool bridge_windows[PMGR_MAX_WINDOWS] = { false };
     unsigned windows;
 
-    g_return_val_if_fail(node != NULL, NULL);
+    g_return_val_if_fail(arm_io != NULL && node != NULL, NULL);
+    bus_ranges = arm_get_xnu_devicetree_prop(arm_io, "ranges");
+    g_return_val_if_fail(bus_ranges != NULL && bus_ranges->length &&
+                         !(bus_ranges->length % PMGR_BUS_RANGE_LEN), NULL);
     reg = arm_get_xnu_devicetree_prop(node, "reg");
     g_return_val_if_fail(reg != NULL && reg->length >= PMGR_REG_TUPLE_LEN &&
                          !(reg->length % PMGR_REG_TUPLE_LEN), NULL);
@@ -474,13 +518,18 @@ DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node)
         if (used[window]) {
             uint64_t offset = ldq_le_p(reg->value + window * PMGR_REG_TUPLE_LEN);
             uint64_t size = ldq_le_p(reg->value + window * PMGR_REG_TUPLE_LEN + 8);
-            DeviceState *dev = apple_pmgr_create_region(soc_base, node,
-                groups, devices, window, offset, size, false);
+            hwaddr physical;
+            if (!apple_pmgr_translate_range(bus_ranges, offset, size, &physical)) {
+                error_report("Untranslated T8015 PMGR window %u", window);
+                continue;
+            }
+            DeviceState *dev = apple_pmgr_create_region(physical, node,
+                groups, devices, window, size, false);
             if (window == 0) {
                 first = dev;
             }
         }
     }
-    apple_pmgr_map_auxiliary(soc_base, node, reg, windows, used, bridge_windows);
+    apple_pmgr_map_auxiliary(bus_ranges, node, reg, windows, used, bridge_windows);
     return first;
 }

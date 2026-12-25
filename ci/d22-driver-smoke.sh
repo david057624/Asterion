@@ -73,6 +73,7 @@ def test_bridge(address):
 test_bridge(0x21c000000)  # bridge 0, reg tuple 19
 test_bridge(0x226000000)  # bridge 12, reg tuple 31
 test_bridge(0x22b008104)  # optional bridge 11, exact later real XNU write address
+test_bridge(0x60c000000)  # bridge 10, high identity-mapped arm-io range
 test_bridge(0x208e70048) # exact guest-physical address from real XNU fault; auxiliary tuple 6
 
 # Real XNU uses a 64-bit register-offset LDR here (0xf8734900).
@@ -131,6 +132,7 @@ fi
 echo "ASTERION_D22_PMGR_TWO_WINDOWS_TESTED"
 echo "ASTERION_D22_PMGR_BRIDGE_MMIO_TESTED"
 echo "ASTERION_D22_PMGR_OPTIONAL_BRIDGE_TESTED"
+echo "ASTERION_D22_PMGR_HIGH_BUS_RANGE_TESTED"
 echo "ASTERION_D22_PMGR_AUX_MMIO_TESTED"
 echo "ASTERION_D22_PMGR_AUX_64BIT_TESTED"
 echo "ASTERION_D22_PMGR_AUX_POWER_STATE_TESTED"

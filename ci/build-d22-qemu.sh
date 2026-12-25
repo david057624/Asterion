@@ -108,16 +108,18 @@ if include_line not in machine:
 
 marker = "    xnu_init_memory(&s->bootinfo, s, devicetree, (const uint8_t *)nvram_proxy_data, &entry, as, sysmem, &s->pc_pa, &s->bootargs_pa);"
 calls = marker + """
-    apple_pmgr_create(s->soc_base_pa,
+    XNUDTNode *pmgr_parent =
+        arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io");
+    apple_pmgr_create(pmgr_parent,
         arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io/pmgr"));
     XNUDTNode *pmgr_mini =
-        arm_get_xnu_devicetree_node_by_name(devicetree, "pmgr_mini");
+        arm_get_xnu_devicetree_node_by_path(devicetree, "/device-tree/arm-io/pmgr_mini");
     if (pmgr_mini != NULL) {
-        apple_pmgr_create(s->soc_base_pa, pmgr_mini);
+        apple_pmgr_create(pmgr_parent, pmgr_mini);
     } else {
         fprintf(stderr, "D22: optional pmgr_mini node not present\\n");
     }"""
-if "apple_pmgr_create(s->soc_base_pa" not in machine:
+if "apple_pmgr_create(pmgr_parent" not in machine:
     if marker not in machine:
         raise SystemExit("Could not locate D22 XNU memory initialization point")
     machine = machine.replace(marker, calls, 1)

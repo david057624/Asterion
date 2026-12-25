@@ -7,6 +7,6 @@
 #include "hw/sysbus.h"
 #include "hw/arm/xnu.h"
 
-DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node);
+DeviceState *apple_pmgr_create(XNUDTNode *arm_io, XNUDTNode *node);
 
 #endif
