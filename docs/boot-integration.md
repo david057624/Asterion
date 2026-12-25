@@ -41,6 +41,17 @@ python3 tools/d22-virtual-boot-context.py device-tree.d22ap.bin \
     --output device-tree.development.bin
 ```
 
+For a further PMGR driver probe on the explicit virtual hardware profile,
+add `--virtual-bridges --virtual-fixed-opp` when creating the temporary DT.
+The bridge model is reset-zero readable/writable state for the mandatory
+DT-described apertures. The virtual CPU has no DVFS, so the development
+profile supplies one operating point for each CPU performance domain at
+the static clock hint; its nominal voltage is virtual, not real Apple
+calibration. These options refuse to replace existing hardware tunables
+and do not change the optional-bridge mask or any trust/security settings.
+A genuine iBoot-initialized tree is still necessary for physical tuning
+or signed-chain fidelity.
+
 Supply that file as `D22_DEVICETREE` to the direct-kernel runner for this
 experiment. The helper refuses secure or personalized inputs, preserves
 the original file and does not modify the security flags, manifest

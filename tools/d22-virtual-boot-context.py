@@ -22,18 +22,22 @@ NODE = struct.Struct("<II")
 MAX_DEPTH = 128
 
 
-def virtual_context(source: bytes, nonce: bytes) -> bytes:
+def virtual_context(source: bytes, nonce: bytes, *, virtual_bridges: bool = False,
+                    virtual_fixed_opp: bool = False) -> bytes:
     if len(nonce) != 8:
         raise ValueError("virtual boot nonce must contain 8 bytes")
+    if virtual_fixed_opp and not virtual_bridges:
+        raise ValueError("virtual fixed OPP requires the virtual bridge profile")
     # The original byte string remains unchanged. Track only the positions
     # of the two required nodes/properties and insert the new exact TLV once.
     data = bytearray(source)
     found = {}
     manifest_props = None
+    pmgr_props = None
     all_paths = set()
 
     def read_node(offset: int, parent: str, depth: int) -> int:
-        nonlocal manifest_props
+        nonlocal manifest_props, pmgr_props
         if depth > MAX_DEPTH or offset + NODE.size > len(data):
             raise ValueError("truncated or excessively nested device tree")
         start = offset
@@ -68,6 +72,8 @@ def virtual_context(source: bytes, nonce: bytes) -> bytes:
             found.update(props)
         if path == MANIFEST:
             manifest_props = (start, count, offset, props)
+        if path == "/device-tree/arm-io/pmgr":
+            pmgr_props = (start, count, offset, props)
         if children > (len(data) - offset) // NODE.size:
             raise ValueError("invalid child count")
         for _ in range(children):
@@ -104,7 +110,71 @@ def virtual_context(source: bytes, nonce: bytes) -> bytes:
     data[nonce_pos:nonce_pos + 8] = nonce
     digest = hashlib.sha384(nonce).digest()
     struct.pack_into("<I", data, node_start, count + 1)
-    data[insert_at:insert_at] = PROPERTY.pack(b"BNCH", len(digest)) + digest
+    insertions = [(insert_at, PROPERTY.pack(b"BNCH", len(digest)) + digest)]
+
+    if virtual_bridges:
+        # The virtual PMGR bridge backing model has reset-zero registers
+        # and no physical clock/fabric training. Publish one reset-value
+        # write for each mandatory bridge, without changing the original
+        # optional mask or pretending to have captured Apple tunables.
+        if pmgr_props is None:
+            raise ValueError("missing D22 PMGR node")
+        start, nprops, insertion, pmgr = pmgr_props
+        def pmgr_value(key: bytes) -> bytes:
+            if key not in pmgr:
+                raise ValueError(f"PMGR node missing {key.decode()}")
+            pos, length = pmgr[key]
+            return bytes(data[pos:pos + length])
+        if pmgr_value(b"compatible") != b"pmgr1,t8015\0":
+            raise ValueError("virtual bridges require the T8015 topology")
+        if any(key.startswith(b"bridge-settings") for key in pmgr):
+            raise ValueError("refusing to modify existing PMGR bridge configuration")
+        count, = struct.unpack("<I", pmgr_value(b"#bridges"))
+        first, = struct.unpack("<I", pmgr_value(b"bridge-reg-index"))
+        optional, = struct.unpack("<I", pmgr_value(b"optional-bridge-mask"))
+        regs = pmgr_value(b"reg")
+        if len(regs) % 16 or count != 13 or first != 19 or optional != 0x800 or first + count > len(regs) // 16:
+            raise ValueError("unexpected iOS 16.5 D22 bridge topology")
+        records = []
+        for bridge in range(count):
+            if optional & (1 << bridge):
+                continue
+            _, size = struct.unpack_from("<QQ", regs, (first + bridge) * 16)
+            if size < 4 or size % 4:
+                raise ValueError("invalid bridge MMIO aperture")
+            # A single offset/value pair selecting the virtual reset state.
+            value = struct.pack("<II", 0, 0)
+            key = f"bridge-settings-{bridge}".encode("ascii")
+            records.append(PROPERTY.pack(key, len(value)) + value)
+        if virtual_fixed_opp:
+            # This virtual backend does not perform DVFS. Provide one
+            # explicit virtual operating point for the two CPU domains
+            # which iBoot normally populates. The advertised fixed clock
+            # derives from the template; nominal voltage is virtual only,
+            # not an Apple silicon characterization or hardware setting.
+            domains = pmgr_value(b"perf-domains")
+            if len(domains) % 28:
+                raise ValueError("invalid D22 performance-domain descriptors")
+            names = {domains[i]: domains[i+12:i+28].split(b"\0", 1)[0]
+                     for i in range(0, len(domains), 28)
+                     if domains[i] in (1, 5)}
+            if names != {1: b"ECPU", 5: b"PCPU"}:
+                raise ValueError("unexpected virtual CPU performance-domain topology")
+            mhz, = struct.unpack("<I", pmgr_value(b"mcx-fast-pcpu-frequency"))
+            if not 100 <= mhz <= 4000:
+                raise ValueError("unexpected static CPU clock hint")
+            for domain in (1, 5):
+                key = f"voltage-states{domain}".encode("ascii")
+                if key in pmgr:
+                    raise ValueError("refusing to replace existing voltage-state data")
+                value = struct.pack("<II", mhz * 1_000_000, 1000)
+                records.append(PROPERTY.pack(key, len(value)) + value)
+        struct.pack_into("<I", data, start, nprops + len(records))
+        insertions.append((insertion, b"".join(records)))
+
+    # Apply from the back to keep all offsets in the original tree valid.
+    for offset, value in sorted(insertions, reverse=True):
+        data[offset:offset] = value
     return bytes(data)
 
 
@@ -112,13 +182,23 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--virtual-bridges", action="store_true",
+                        help="also describe the modeled reset-zero virtual bridge registers (not physical tunables)")
+    parser.add_argument("--virtual-fixed-opp", action="store_true",
+                        help="also provide a single virtual CPU operating point; requires --virtual-bridges")
     args = parser.parse_args()
     try:
-        result = virtual_context(args.input.read_bytes(), secrets.token_bytes(8))
+        result = virtual_context(args.input.read_bytes(), secrets.token_bytes(8),
+                                 virtual_bridges=args.virtual_bridges,
+                                 virtual_fixed_opp=args.virtual_fixed_opp)
         # Do not overwrite any input or previously generated context.
         with args.output.open("xb") as destination:
             destination.write(result)
         print("Created virtual D22 nonce handoff (development only; not signed).")
+        if args.virtual_bridges:
+            print("Added reset-value virtual bridge setup only; no physical calibration.")
+        if args.virtual_fixed_opp:
+            print("Added one virtual CPU clock point; no physical DVFS model or calibration.")
         return 0
     except (OSError, UnicodeError, ValueError, struct.error) as exc:
         print(f"D22 virtual boot context: {exc}", file=sys.stderr)

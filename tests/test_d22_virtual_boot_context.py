@@ -52,6 +52,43 @@ class VirtualContextTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     module.virtual_context(original, b"87654321")
 
+    def test_virtual_bridge_topology_and_refusal(self):
+        chosen = [(b"secure-boot", bytes(4)), (b"boot-manifest-hash", bytes(48)),
+                  (b"boot-nonce", bytes(8)), (b"crypto-hash-method", b"sha2-384\0")]
+        bridge_props = [(b"compatible", b"pmgr1,t8015\0"),
+                        (b"#bridges", struct.pack("<I", 13)),
+                        (b"bridge-reg-index", struct.pack("<I", 19)),
+                        (b"optional-bridge-mask", struct.pack("<I", 0x800)),
+                        (b"reg", b"".join(struct.pack("<QQ", i * 0x1000, 0x1000)
+                                         for i in range(32))),
+                        (b"perf-domains", bytes([1])+bytes(11)+b"ECPU"+bytes(12)+
+                                           bytes([5])+bytes(11)+b"PCPU"+bytes(12)),
+                        (b"mcx-fast-pcpu-frequency", struct.pack("<I", 1500))]
+        def whole(extra=(), nonce=bytes(8), manifest=()):
+            p = list(chosen)
+            p[2] = (b"boot-nonce", nonce)
+            return node(b"device-tree", children=[
+                node(b"chosen", p, [node(b"manifest-properties", manifest)]),
+                node(b"arm-io", children=[node(b"pmgr", [*bridge_props, *extra])]),
+            ])
+        base = whole()
+        nonce = b"87654321"
+        result = module.virtual_context(base, nonce, virtual_bridges=True)
+        entries = [(f"bridge-settings-{i}".encode(), bytes(8))
+                   for i in range(13) if i != 11]
+        self.assertEqual(result, whole(entries, nonce,
+                                       [(b"BNCH", hashlib.sha384(nonce).digest())]))
+        self.assertNotIn(b"bridge-settings-11", result)
+        fixed = module.virtual_context(base, nonce, virtual_bridges=True,
+                                       virtual_fixed_opp=True)
+        opp = struct.pack("<II", 1500000000, 1000)
+        self.assertEqual(fixed, whole(entries + [(b"voltage-states1", opp),
+                                      (b"voltage-states5", opp)], nonce,
+                                      [(b"BNCH", hashlib.sha384(nonce).digest())]))
+        with self.assertRaises(ValueError):
+            module.virtual_context(whole([(b"bridge-settings-0", bytes(8))]),
+                                   nonce, virtual_bridges=True)
+
     def test_rejects_truncated_or_wrong_nonce(self):
         for original, nonce in [(tree()[:-10], b"87654321"), (tree(), b"bad")]:
             with self.assertRaises(ValueError):

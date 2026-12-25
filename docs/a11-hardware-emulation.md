@@ -94,6 +94,15 @@ The genuine iOS 16.5 D22 device tree exposes 32 PMGR `reg` tuples. The 11 entrie
 
 Asterion maps only the main window and additional windows referenced by these power-state groups, at a lower MMIO priority than concrete peripheral devices such as the watchdog. The upstream loader previously hid the PMGR from the real kernel despite creating the emulator device. Preserve its compatible property and discover the packed Apple power-state register addresses, rather than assuming they are Linux-style subnodes. Power-state target writes complete immediately by updating the emulated ACTUAL state to the requested TARGET state. The separate synthetic PMGR test checks reset, clock-gate and active state transitions in both windows; successful IOKit registration still requires genuine boot testing.
 
+The D221 template also declares 13 bridge register apertures beginning at
+`bridge-reg-index` 19; bridge 11 is optional. The virtual backend exposes
+the mandatory apertures as reset-zero writable/readable state. The
+explicit development DT helper supplies reset-value setup for those
+virtual bridges and a single clock point for the ECPU/PCPU domains,
+because the static template omits iBoot's physical tuning tables. Actual
+QoS, voltage sequencing and runtime DVFS are not emulated, and the
+helper does not replace authentic hardware tuning data.
+
 **This is a behavioural PMGR register model, not physical power management.** It does not gate clocks, toggle real power rails, sequence the CPU clusters, or implement every undocumented PMGR register. It is intended to let the guest's driver exercise the right address map and basic control protocol while later hardware models are added. Full PMGR semantics and runtime boot behaviour remain unverified.
 
 

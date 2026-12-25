@@ -43,6 +43,20 @@ def test_window(address):
 
 test_window(0x2320801e8)  # UART0, window 0
 test_window(0x235280058)  # SPMI, window 1
+
+def test_bridge(address):
+    emit(0xd2800001 | ((address & 0xffff) << 5),
+         0xf2a00001 | (((address >> 16) & 0xffff) << 5),
+         0xf2c00001 | (((address >> 32) & 0xffff) << 5),
+         0xb9400022)
+    assert_equal(0)
+    emit(0x52800b43, 0xb9000023, 0xb9400022)  # write 0x5a/read back
+    assert_equal(0x5a)
+    emit(0xb900003f, 0xb9400022)  # restore reset-zero word
+    assert_equal(0)
+
+test_bridge(0x21c000000)  # bridge 0, reg tuple 19
+test_bridge(0x226000000)  # bridge 12, reg tuple 31
 emit(0x14000001)        # branch to a distinct success block
 passed = len(code)
 emit(0xd503207f)        # success: WFI
@@ -84,9 +98,10 @@ if [[ "$pmgr_status" -ne 124 && "$pmgr_status" -ne 137 ]] ||
     exit 1
 fi
 echo "ASTERION_D22_PMGR_TWO_WINDOWS_TESTED"
+echo "ASTERION_D22_PMGR_BRIDGE_MMIO_TESTED"
 
 DEV_DTB="$WORK/d22-virtual-nonce.dtb"
-python3 "$REPO/tools/d22-virtual-boot-context.py" "$DTB" --output "$DEV_DTB"
+python3 "$REPO/tools/d22-virtual-boot-context.py" "$DTB" --output "$DEV_DTB" --virtual-bridges --virtual-fixed-opp
 cp "$WORK/nvram-proxy" "$WORK/d22-virtual-nonce.nvram"
 
 # An explicit DEVELOPMENT direct-kernel run: no signed boot context, no
@@ -130,6 +145,14 @@ if grep -Fq "AppleT8015MemCacheController::start: finished" "$serial"; then
     echo "ASTERION_D22_MCC_DRIVER_START_FINISHED"
 else
     echo "D22 memory-cache controller driver completion not observed." >&2
+    exit 1
+fi
+if grep -Fq '_optionalBridges & (0x1 << i)' "$serial"; then
+    echo "D22 virtual bridge initialization did not clear the prior missing-property assertion." >&2
+    exit 1
+fi
+if grep -Eq 'voltage-states(1|5) not found' "$serial"; then
+    echo "D22 virtual fixed CPU operating-point initialization regressed." >&2
     exit 1
 fi
 echo "Development guest probe completed; iOS userspace NOT verified."

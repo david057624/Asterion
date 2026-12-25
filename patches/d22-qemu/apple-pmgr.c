@@ -296,7 +296,7 @@ static DeviceState *apple_pmgr_create_window(hwaddr soc_base, XNUDTNode *node,
 DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node)
 {
     DeviceState *first = NULL;
-    XNUDTProp *reg, *groups, *devices;
+    XNUDTProp *reg, *groups, *devices, *bridges, *bridge_index, *optional;
     bool used[PMGR_MAX_WINDOWS] = { true };
     unsigned windows;
 
@@ -320,9 +320,36 @@ DeviceState *apple_pmgr_create(hwaddr soc_base, XNUDTNode *node)
         }
     }
 
-    /* Do not map every one of the 32 Apple reg entries as generic PMGR:
-     * many are overlapping/unrelated performance and peripheral apertures.
-     * Map only the main window and windows named by power-state groups. */
+    /* PMGR bridge apertures are explicitly described by #bridges and
+     * bridge-reg-index. Back mandatory virtual bridge registers with
+     * ordinary readable/writable state reset to zero; actual physical
+     * fabric QoS, arbitration and training are not modeled. An optional
+     * bridge is mapped only if firmware supplies its initialization data. */
+    bridges = arm_get_xnu_devicetree_prop(node, "#bridges");
+    bridge_index = arm_get_xnu_devicetree_prop(node, "bridge-reg-index");
+    optional = arm_get_xnu_devicetree_prop(node, "optional-bridge-mask");
+    if (bridges && bridge_index && bridges->length == 4 &&
+        bridge_index->length == 4 && (!optional || optional->length == 4)) {
+        unsigned count = ldl_le_p(bridges->value);
+        unsigned start = ldl_le_p(bridge_index->value);
+        uint32_t optional_mask = optional ? ldl_le_p(optional->value) : 0;
+        if (count <= 32 && start < windows && count <= windows - start) {
+            for (unsigned bridge = 0; bridge < count; bridge++) {
+                char property[32];
+                g_snprintf(property, sizeof(property), "bridge-settings-%u", bridge);
+                if (!(optional_mask & (1u << bridge)) ||
+                    arm_get_xnu_devicetree_prop(node, property)) {
+                    used[start + bridge] = true;
+                }
+            }
+        } else {
+            error_report("Invalid T8015 bridge aperture topology");
+        }
+    }
+
+    /* Map only the main window, power-state groups and explicitly
+     * described bridge apertures. Other tuples can expose unrelated
+     * physical devices and must not acquire generic emulation. */
     for (unsigned window = 0; window < windows; window++) {
         if (used[window]) {
             DeviceState *dev = apple_pmgr_create_window(soc_base, node, reg,
