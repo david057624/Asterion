@@ -15,6 +15,7 @@
 #include "qapi/error.h"
 #include "hw/sysbus.h"
 #include "hw/arm/xnu.h"
+#include "hw/arm/xnudt.h"
 #include "hw/misc/apple-t8015-wdt.h"
 #include "sysemu/runstate.h"
 
