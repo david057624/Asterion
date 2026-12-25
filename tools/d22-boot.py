@@ -97,20 +97,39 @@ def run(qemu, kernel, tree, work, logs):
             proc.wait()
             reader.result()
     text = trace.read_text(errors="replace")
-    if status is not None:
+    if status is not None and not text:
         raise ValueError(f"QEMU exited early ({status}). See {trace}")
     if not re.search(rf"^Trace 0: \S+ \[[0-9a-f]+/{expected:016x}/", text, re.M):
         raise ValueError(f"No CPU 0 trace at {expected:#x}. See {trace}")
     serial = uart.read_text(errors="replace")
     panic = re.search(r"^panic\(cpu [^\n]+", serial, re.M)
+    reason = None
     if panic:
-        detail = "Kernel panic: " + panic[0].partition("): ")[2][:180]
-    elif serial:
-        detail = "Serial output captured"
+        reason = panic[0].partition("): ")[2] or panic[0]
+    report = {
+        "entry_pc": hex(expected),
+        "image4_validator_seen": "Darwin Image4 Validator Version" in serial,
+        "panic": reason,
+        "uart_bytes": uart.stat().st_size,
+        "qemu_exit_code": status,
+        "result": "kernel_panic" if panic else "early_exit" if status is not None else "entry_only",
+    }
+    (logs / "d22-result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(summary(report))
+    if status is not None:
+        raise ValueError(f"QEMU exited early ({status}). See {trace}")
+    return report
+
+
+def summary(report):
+    stage = "Image4 validation" if report["image4_validator_seen"] else "kernel entry"
+    if report["panic"]:
+        detail = f"Boot stopped after reaching {stage}. Kernel panic: {report['panic'][:180]}"
+    elif report["qemu_exit_code"] is not None:
+        detail = "QEMU exited early"
     else:
-        detail = "No serial output"
-    print(f"XNU entry {expected:#x} reached. {detail}. UART: {uart.stat().st_size} bytes. "
-          "Test stopped after 5 seconds.")
+        detail = f"Reached {stage}. Boot completion unverified"
+    return f"XNU entry {report['entry_pc']} reached. {detail}. UART: {report['uart_bytes']} bytes."
 
 
 def main():
@@ -121,15 +140,20 @@ def main():
     source.add_argument("--ipsw", type=Path)
     source.add_argument("--kernel", type=Path)
     parser.add_argument("--tree", type=Path)
+    parser.add_argument("--fail-on-panic", action="store_true",
+                        help="exit 2 if XNU panics after entry")
     args = parser.parse_args()
     if bool(args.kernel) != bool(args.tree):
         parser.error("--kernel and --tree must be supplied together")
     if not args.qemu.is_file():
         parser.error(f"D22 QEMU executable missing: {args.qemu}")
+    (args.logs / "d22-result.json").unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="asterion-d22-") as directory:
         work = Path(directory)
         kernel, tree = prepare(args.ipsw, work) if args.ipsw else (args.kernel, args.tree)
-        run(args.qemu.resolve(), kernel, tree, work, args.logs)
+        report = run(args.qemu.resolve(), kernel, tree, work, args.logs)
+        if args.fail_on_panic and report["panic"]:
+            sys.exit(2)
 
 
 if __name__ == "__main__":

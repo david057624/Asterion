@@ -45,3 +45,16 @@ class BootTests(unittest.TestCase):
             root = Path(tmp)
             with self.assertRaisesRegex(ValueError, "No CPU 0 trace"):
                 boot.run("qemu", "kernel", "tree", root, root)
+
+    def test_panic_is_not_boot_success(self):
+        result = dict(entry_pc="0x471c4570", image4_validator_seen=True,
+                      panic="failed to read boot nonce hash", uart_bytes=257)
+        message = boot.summary(result)
+        self.assertIn("Boot stopped", message)
+        self.assertIn("Image4 validation", message)
+        self.assertIn(result["panic"], message)
+
+    def test_entry_alone_is_inconclusive(self):
+        result = dict(entry_pc="0x471c4570", image4_validator_seen=False,
+                      panic=None, uart_bytes=0, qemu_exit_code=None)
+        self.assertIn("Boot completion unverified", boot.summary(result))

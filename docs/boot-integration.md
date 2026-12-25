@@ -17,6 +17,8 @@ python -m pip install lzfse
 python tools/d22-boot.py --qemu .\d22-qemu-logs\D22\qemu-system-aarch64.exe --ipsw "C:\path\firmware.ipsw" --logs .\d22-qemu-logs\entry
 ```
 
+The runner writes d22-result.json alongside the logs. It distinguishes a kernel panic, an early QEMU exit after entry, and an entry-only observation. Add `--fail-on-panic` to return exit code 2 for a kernel panic. The default CI check tests kernel entry only.
+
 The extractor requires the exact d22ap identity in the shared IPSW and matches the kernel and tree against their manifest digests. It decodes the LZFSE payloads in temporary storage. No firmware decryption is performed. Use only local firmware you are authorized to run. Keep firmware, keys, tickets and device-specific data out of Git.
 
 ## Build QEMU on Windows
