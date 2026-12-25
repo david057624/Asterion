@@ -191,6 +191,7 @@ jobs:
 
       - name: Exercise the D22 XNU loader and firmware handoff
         run: |
+          chmod +x d22-artifact/bin/qemu-system-aarch64
           bash -n ci/d22-handoff-smoke.sh
           bash ci/d22-handoff-smoke.sh \
             "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
