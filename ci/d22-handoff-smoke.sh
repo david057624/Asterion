@@ -93,6 +93,11 @@ if command -v gdb >/dev/null 2>&1; then
         -ex "set pagination off" \
         -ex "set confirm off" \
         -ex run \
+        -ex "frame 0" \
+        -ex "printf \\"PMGR_NODE=%p nprops=%u properties=%p children=%p\\n\\", node, node->nprops, node->properties, node->children" \
+        -ex "p/x node->properties->data" \
+        -ex "p/x node->properties->next->data" \
+        -ex "p/x node->properties->next->next->data" \
         -ex "thread apply all bt full" \
         --args "$QEMU" \
         -M "d22-idevice,kernelcache=$KERNEL,devicetree=$DTB,ramdisk=$RAMDISK,trustcache=$TRUSTCACHE,nvram=$NVRAM,bootargs=serial=3,ram-size=$ram_bytes" \
@@ -103,7 +108,7 @@ if command -v gdb >/dev/null 2>&1; then
     gdb_status=$?
     set -e
     cat "$WORK/d22-post-loader-gdb.txt"
-    if ! grep -Eq "Program received signal SIGSEGV|exited with code|exited normally" "$WORK/d22-post-loader-gdb.txt"; then
+    if ! grep -Eq "received signal SIGSEGV|Program received signal SIGSEGV|exited with code|exited normally" "$WORK/d22-post-loader-gdb.txt"; then
         echo "GDB did not capture a conclusive post-loader termination." >&2
     fi
     echo "ASTERION_D22_GDB_DIAGNOSTICS_CAPTURED (gdb exit $gdb_status)"
