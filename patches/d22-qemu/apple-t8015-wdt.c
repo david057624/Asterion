@@ -14,6 +14,7 @@
 #include "qemu/timer.h"
 #include "qapi/error.h"
 #include "hw/sysbus.h"
+#include "hw/irq.h"
 #include "hw/arm/xnu.h"
 #include "hw/arm/xnudt.h"
 #include "hw/misc/apple-t8015-wdt.h"
