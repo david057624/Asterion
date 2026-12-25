@@ -1,6 +1,6 @@
 # D22 hardware inventory — iPhone X / iOS 16.5
 
-This is a working inventory of the decompressed `DeviceTree.d22ap.im4p` extracted from the iOS 16.5 (20F66) IPSW used by the HakiOS boot test. It is based on the actual 186,040-byte Apple flattened device tree captured in the first boot artifact, inspected independently after the initial Rust parser rejected mixed `reg` payload lengths. Asterion's native Apple parser now retains those raw payloads and exposes the CPU/AIC fields; a fresh CI artifact is still required to confirm the Rust report end-to-end.
+This is a working inventory of the decompressed `DeviceTree.d22ap.im4p` extracted from the iOS 16.5 (20F66) IPSW selected as the initial D22 firmware reference. It is based on the actual 186,040-byte Apple flattened device tree extracted from the IPSW firmware artifact, inspected independently after the initial Rust parser rejected mixed `reg` payload lengths. Asterion's native Apple parser now retains those raw payloads and exposes the CPU/AIC fields; a fresh CI artifact is still required to confirm the Rust report end-to-end.
 
 This file records what the device tree declares. A declared device or register range is not evidence that the device has been emulated.
 
