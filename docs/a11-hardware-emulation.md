@@ -47,7 +47,7 @@ Inferno is a newer QEMU fork with Apple-SoC-specific work, but its documented bo
 - Initial OS target: iOS 16.5, build `20F66`
 - Jailbreak research target: A11 checkm8 / palera1n compatibility
 - Host: Windows x64, WSL2 Linux, QEMU TCG
-- Known-working fallback: HakiOS guest on generic QEMU `virt`
+- No generic-virt fallback; all iPhone X boot work targets D22/T8015
 
 ## Work completed in Asterion
 
