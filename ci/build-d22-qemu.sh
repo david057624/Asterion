@@ -500,6 +500,29 @@ if aic_cpu_hook not in source:
     source = source.replace("    aic->cpu = s->cpu;", aic_cpu_hook, 1)
 path.write_text(source)
 PY
+# Add stage markers around post-loader machine wiring so a crash can be
+# localized to the AIC, UART, timer or reset setup from CI serial output.
+python3 - "$SOURCE_DIR/hw/arm/t8015-idevice.c" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+markers = [
+    ("    d22_create_aic(s, arm_get_xnu_devicetree_node_by_path(devicetree, \"/device-tree/arm-io/aic\"));",
+     "    fprintf(stderr, \"ASTERION_D22_STAGE: before AIC\\n\");\n    d22_create_aic(s, arm_get_xnu_devicetree_node_by_path(devicetree, \"/device-tree/arm-io/aic\"));\n    fprintf(stderr, \"ASTERION_D22_STAGE: after AIC\\n\");"),
+    ("    d22_create_s3c_uart(s, serial_hd(0), arm_get_xnu_devicetree_node_by_path(devicetree, \"/device-tree/arm-io/uart0\"));",
+     "    fprintf(stderr, \"ASTERION_D22_STAGE: before UART\\n\");\n    d22_create_s3c_uart(s, serial_hd(0), arm_get_xnu_devicetree_node_by_path(devicetree, \"/device-tree/arm-io/uart0\"));\n    fprintf(stderr, \"ASTERION_D22_STAGE: after UART\\n\");"),
+    ("    qemu_register_reset(d22_cpu_reset, s);",
+     "    fprintf(stderr, \"ASTERION_D22_STAGE: before reset registration\\n\");\n    qemu_register_reset(d22_cpu_reset, s);\n    fprintf(stderr, \"ASTERION_D22_STAGE: machine init complete\\n\");"),
+]
+for old, new in markers:
+    if old in source:
+        source = source.replace(old, new, 1)
+    elif new not in source:
+        raise SystemExit(f"Could not instrument D22 machine stage: {old[:80]}")
+path.write_text(source)
+PY
 echo "Installed Apple MIDR CPU identities and six-core T8015 MPIDR topology (secondary CPUs parked)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
 # Harden the legacy direct-kernel loader: reject missing/truncated firmware
