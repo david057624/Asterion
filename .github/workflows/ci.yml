@@ -41,6 +41,7 @@ jobs:
               - 'src/apple_device_tree.rs'
               - 'tools/a11-dtb-inspect/**'
               - 'ci/build-d22-qemu.sh'
+              - 'ci/d22-handoff-smoke.sh'
               - 'qemu/run-d22.sh'
               - 'tools/d22-ipsw-extract.py'
               - 'tools/d22-img4-extract.py'
