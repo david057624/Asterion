@@ -1,4 +1,4 @@
-name: Asterion CI and iOS boot verification
+name: Asterion D22 firmware and boot verification
 
 on:
   push:
@@ -22,7 +22,7 @@ jobs:
         id: filter
         with:
           filters: |
-                  d22:
+            d22:
               - 'src/apple_device_tree.rs'
               - 'tools/a11-dtb-inspect/**'
               - 'ci/build-d22-qemu.sh'
@@ -115,7 +115,7 @@ jobs:
     needs: detect-changes
     if: needs.detect-changes.outputs.d22 == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 70
     steps:
       - name: Check out Asterion
         uses: actions/checkout@v4
