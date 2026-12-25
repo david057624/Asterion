@@ -94,7 +94,7 @@ if command -v gdb >/dev/null 2>&1; then
         -ex "set confirm off" \
         -ex run \
         -ex "frame 0" \
-        -ex "printf \\"PMGR_NODE=%p nprops=%u properties=%p children=%p\\n\\", node, node->nprops, node->properties, node->children" \
+        -ex 'printf "PMGR_NODE=%p nprops=%u properties=%p children=%p\\n", node, node->nprops, node->properties, node->children' \\
         -ex "p/x node->properties->data" \
         -ex "p/x node->properties->next->data" \
         -ex "p/x node->properties->next->next->data" \
