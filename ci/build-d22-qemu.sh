@@ -536,7 +536,10 @@ xnu = xnu.replace(nvram_anchor, nvram_block, 1)
 
 # The upstream loader predates our PMGR model and deliberately hides the
 # pmgr compatible property twice. The real kernel then panics "AMFI: No
-# PMGR?" despite the mapped hardware. Expose only the modeled PMGR nodes.
+# PMGR?" despite the mapped hardware. Its function-mcc_ctrl references
+# the MCC node (phandle 0x27 on the D22 DT), whose register aperture is
+# already backed by amcc.ram. Leave that dependency visible as well;
+# this is not complete MCC hardware emulation.
 old_pmgr = """    node = arm_get_xnu_devicetree_node_by_path(root, "/device-tree/arm-io/pmgr");
     prop = arm_get_xnu_devicetree_prop(node, "compatible");
     memset(prop->value, 0, prop->length);
@@ -547,7 +550,8 @@ if xnu.count(old_pmgr) != 1:
 xnu = xnu.replace(old_pmgr, "", 1)
 old_keep = 'static bool keep_compatible(const char *name) {'
 new_keep = old_keep + """
-    if (strcmp(name, "pmgr") == 0 || strcmp(name, "pmgr_mini") == 0) {
+    if (strcmp(name, "pmgr") == 0 || strcmp(name, "pmgr_mini") == 0 ||
+        strcmp(name, "mcc") == 0) {
         return true;
     }"""
 if xnu.count(old_keep) != 1:

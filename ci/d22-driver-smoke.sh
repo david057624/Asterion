@@ -124,4 +124,12 @@ if grep -Fq 'AMFI: No PMGR?' "$serial"; then
     echo "D22 PMGR started, but AMFI still could not find the service; registration is not verified." >&2
 fi
 echo "ASTERION_D22_AIC_PMGR_DRIVER_START_OBSERVED"
+# The PMGR platform function depends on the MCC driver; the mapped MCC
+# register aperture is currently a RAM-backed placeholder, not a full model.
+if grep -Fq "AppleT8015MemCacheController::start: finished" "$serial"; then
+    echo "ASTERION_D22_MCC_DRIVER_START_FINISHED"
+else
+    echo "D22 memory-cache controller driver completion not observed." >&2
+    exit 1
+fi
 echo "Development guest probe completed; iOS userspace NOT verified."

@@ -125,3 +125,35 @@ If no encryption-info command exists, encryption status is reported as
 unknown—not as proof that the kernel is decrypted. A passing structural
 check is not a bootability guarantee.
 
+
+
+## Genuine restore ramdisk preparation (iOS 16.5, 20F66)
+
+The D22/D221 IPSW contains an unencrypted raw APFS restore ramdisk inside
+an IM4P `rdsk` wrapper and distinct restore/static trust caches. The
+preparation utility verifies each BuildManifest archive digest, rejects
+unexpected encryption/compression fields, unwraps the original payload,
+and checks APFS geometry and cache record lengths. It does not sign,
+personalize, or alter any Apple payload.
+
+```bash
+python3 tools/d22-prepare-restore.py d22-firmware --output d22-restore-inputs
+```
+
+For a **restore-environment development probe**, not a normal iOS home
+screen boot, supply the originals to the runner with the memory disk root:
+
+```bash
+export D22_RAMDISK="$PWD/d22-restore-inputs/restore-ramdisk.raw"
+export D22_TRUSTCACHE="$PWD/d22-restore-inputs/restore-trustcache.raw"
+export D22_BOOTARGS="serial=3 rd=md0 -v"
+bash qemu/run-d22.sh
+```
+
+Also provide the required kernelcache, device tree and NVRAM paths above.
+For an explicitly unsigned virtual driver probe, the separate
+`d22-virtual-boot-context.py` helper can create a disposable development
+DT; this is not signed iBoot handoff. The restore environment does not
+contain the installed normal iOS system/data volumes and cannot by itself
+demonstrate a SpringBoard boot. CI retains only the new preparation
+report, not additional raw Apple firmware artifacts.

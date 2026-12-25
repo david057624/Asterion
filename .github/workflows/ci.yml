@@ -29,6 +29,8 @@ jobs:
               - 'ci/d22-handoff-smoke.sh'
               - 'ci/d22-driver-smoke.sh'
               - 'tools/d22-virtual-boot-context.py'
+              - 'tools/d22-prepare-restore.py'
+              - 'tests/test_d22_prepare_restore.py'
               - 'tests/test_d22_virtual_boot_context.py'
               - 'docs/boot-integration.md'
               - 'qemu/run-d22.sh'
@@ -102,6 +104,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_d22_img4_extract.py' -v
           python3 -m unittest discover -s tests -p 'test_d22_macho_inspect.py' -v
           python3 -m unittest discover -s tests -p 'test_d22_virtual_boot_context.py' -v
+          python3 -m unittest discover -s tests -p 'test_d22_prepare_restore.py' -v
 
       - name: Build pinned D22 QEMU and verify machine registration
         run: bash ci/build-d22-qemu.sh
@@ -152,6 +155,15 @@ jobs:
           test -s "$RUNNER_TEMP/d22-firmware/device-tree.d22ap.bin"
           test -s "$RUNNER_TEMP/d22-firmware/kernelcache.arm64"
 
+      - name: Validate the genuine restore ramdisk and trust caches
+        run: |
+          python3 tools/d22-prepare-restore.py "$RUNNER_TEMP/d22-firmware" \
+            --output "$RUNNER_TEMP/d22-restore-inputs"
+          # Keep the verified metadata only; do not distribute the raw
+          # restore ramdisk and trustcache as additional public artifacts.
+          cp "$RUNNER_TEMP/d22-restore-inputs/restore-inputs.json" \
+            "$RUNNER_TEMP/d22-firmware/restore-inputs.json"
+
       - name: Upload decoded D22 firmware assets
         uses: actions/upload-artifact@v4
         with:
@@ -162,6 +174,7 @@ jobs:
             ${{ runner.temp }}/d22-firmware/kernelcache-inspection.json
             ${{ runner.temp }}/d22-firmware/kernelcache-arm64-inspection.json
             ${{ runner.temp }}/d22-firmware/buildmanifest-metadata.json
+            ${{ runner.temp }}/d22-firmware/restore-inputs.json
           if-no-files-found: error
           retention-days: 14
 

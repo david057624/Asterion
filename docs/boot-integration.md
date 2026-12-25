@@ -16,7 +16,7 @@ The current implementation is a development backend, not a working iPhone emulat
 - CI #335 verified PAN execution and genuine XNU serial output.
 - CI #337 verified NVRAM bring-up and genuine Image4 validator initialization.
 
-These checks are not iOS userspace boot. The synthetic code is only a regression fixture. In a separate local development experiment, a consistent virtual boot nonce advanced the real kernel through Image4 and into Apple driver initialization. The next confirmed panic was `AMFI: No PMGR?`; the older loader actively hid the modeled PMGR from IOKit. Exposing the driver and implementing both Apple power-state register banks are the next tested changes. Driver start alone does not prove successful driver registration.
+These checks are not iOS userspace boot. The synthetic code is only a regression fixture. In a separate local development experiment, a consistent virtual boot nonce advanced the real kernel through Image4 and into Apple driver initialization. The next confirmed panic was `AMFI: No PMGR?`; the older loader actively hid the modeled PMGR from IOKit. CI #338 verified the two power-state register windows and the AIC/PMGR driver-start messages, but PMGR still could not register while its memory cache controller (MCC) dependency was hidden. Exposing the existing MCC aperture in a local diagnostic test let the genuine MCC driver finish startup; the next observed panic is the PMGR bridge initialization assertion. Driver start alone does not prove successful driver registration.
 
 ## Required firmware inputs
 
