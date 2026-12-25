@@ -29,6 +29,9 @@ jobs:
               - 'ci/d22-handoff-smoke.sh'
               - 'ci/d22-driver-smoke.sh'
               - 'ci/d22-bootfb-smoke.py'
+              - 'ci/d22-storage-qtest.py'
+              - 'ci/d22-storage-dt-check.py'
+              - 'tests/test-t8015-storage.c'
               - 'ci/d22-cpu-start-fixture.py'
               - 'ci/d22-cpu-start-smoke.sh'
               - 'ci/d22-fiq-overlap-smoke.py'
@@ -282,6 +285,22 @@ jobs:
               "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
               "$work/$mode" --mode "$mode" | tee "$logs/$mode-result.json"
           done
+
+      - name: Verify opt-in synthetic T8015 storage core and QTest disk transfer
+        run: |
+          set -o pipefail
+          logs="$RUNNER_TEMP/d22-handoff/storage"
+          mkdir -p "$logs"
+          cc -std=c11 -O2 -g -Wall -Wextra -Werror -Wconversion -Wshadow \
+            -Wstrict-prototypes -Wmissing-prototypes -I patches/d22-qemu \
+            patches/d22-qemu/t8015-storage-core.c tests/test-t8015-storage.c \
+            -o "$RUNNER_TEMP/test-t8015-storage"
+          "$RUNNER_TEMP/test-t8015-storage" | tee "$logs/core.txt"
+          python3 ci/d22-storage-dt-check.py \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" | tee "$logs/dt.json"
+          python3 ci/d22-storage-qtest.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" | tee "$logs/qtest.txt"
 
       - name: Exercise genuine XNU in development-only virtual boot context
         run: |

@@ -857,6 +857,10 @@ fi
 python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-bootfb.py" "$SOURCE_DIR"
 echo "Applied opt-in guest-RAM D22 boot framebuffer (off by default)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
+# Install the QTest-only storage transport. A normal guest never sees it.
+python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-storage-qtest.py" "$SOURCE_DIR"
+echo "Applied isolated T8015 storage QTest fixture (not guest enabled)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 
