@@ -956,6 +956,10 @@ echo "Applied isolated T8015 AP GPIO QTest fixture (no stock GPIO service)." | t
 python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-aes-virtual-ordinary.py" "$SOURCE_DIR"
 echo "Applied virtual ordinary AES protocol and unavailable protected-key policy (no authorization claims)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
+# Isolated ordinary T8015 DART translated-DMA fixture, no stock guest exposure.
+python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-dart-qtest.py" "$SOURCE_DIR"
+echo "Applied exact JPEG0 DART QTest-only translated DMA fixture." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 

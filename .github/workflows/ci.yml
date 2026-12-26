@@ -70,6 +70,8 @@ jobs:
               - 'tests/test_d22_aes_virtual_ordinary.py'
               - 'ci/d22-gpio-qtest.py'
               - 'tests/test-t8015-gpio-core.c'
+              - 'ci/d22-dart-jpeg0-qtest.py'
+              - 'tests/t8015-dart-core-test.c'
               - 'tools/d22-raw-media-validate.py'
               - 'tests/test_d22_raw_media_validate.py'
               - 'ci/d22-storage-dt-check.py'
@@ -642,6 +644,27 @@ jobs:
           for gate in DEFAULT_DISABLED TCG_REJECTED NO_FRONTEND_REJECTED BACKEND_REJECTED AES_CALLER_KEY_QTEST_CONFLICT AES_COLD_DISCOVERY_CONFLICT ANS_DISCOVERY_CONFLICT USB_COLD_DISCOVERY_CONFLICT USB_GADGET_QTEST_CONFLICT PID1_WAIT_CONFLICT LAYOUT_REJECTED INDEPENDENT_PINS EDGE_W1C LIVE_LEVEL ALL_SEVEN_AIC_LINES BOUNDARY_RECONFIG; do
             grep -Fxq "ASTERION_D22_GPIO_QTEST_$gate" "$logs/qtest.txt"
           done
+
+      - name: Verify isolated T8015 JPEG0 DART translated DMA (synthetic QTest)
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/d22-handoff/dart-qtest"
+          mkdir -p "$logs"
+          cc -std=c11 -Wall -Wextra -Wconversion -Werror -pedantic -Ipatches/d22-qemu \
+            patches/d22-qemu/apple-t8015-dart-core.c tests/t8015-dart-core-test.c \
+            -o "$RUNNER_TEMP/test-t8015-dart-core"
+          "$RUNNER_TEMP/test-t8015-dart-core" | tee "$logs/core.txt"
+          for gate in COLD_BOUNDS REAL_DMA TLB_ISOLATION FAULT_IRQ PASS; do
+            grep -Fxq "ASTERION_DART_CORE_$gate" "$logs/core.txt"
+          done
+          test "$(grep -c '^ASTERION_DART_CORE_' "$logs/core.txt")" = 5
+          python3 -B ci/d22-dart-jpeg0-qtest.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" | tee "$logs/qtest.txt"
+          for gate in DEFAULT_DISABLED TCG_REJECTED NO_FRONTEND_REJECTED BACKEND_REJECTED GPIO_QTEST_CONFLICT AES_CALLER_KEY_QTEST_CONFLICT AES_COLD_DISCOVERY_CONFLICT AES_VIRTUAL_ORDINARY_CONFLICT ANS_DISCOVERY_CONFLICT USB_COLD_DISCOVERY_CONFLICT USB_GADGET_QTEST_CONFLICT WAIT_CONFLICT LAYOUT_REJECTED TRANSLATED_DMA TLB_INVALIDATION PERMISSIONS WALK_FAULTS_IRQ TRANSPORT_BOUNDS; do
+            grep -Fxq "ASTERION_D22_DART_JPEG0_QTEST_$gate" "$logs/qtest.txt"
+          done
+          test "$(grep -c '^ASTERION_D22_DART_JPEG0_QTEST_' "$logs/qtest.txt")" = 18
 
       - name: Verify exact-stock PID1 wait diagnostic isolation (no guest execution)
         run: |
