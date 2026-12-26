@@ -948,6 +948,10 @@ echo "Applied optional AES first-access observer (default hidden; no keys, DMA o
 python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-aes-caller-key-qtest.py" "$SOURCE_DIR"
 echo "Applied isolated ordinary AES caller-key QTest fixture (no guest security state)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
+# Synthetic AP GPIO register/digital-line fixture; never exposed to guest.
+python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-gpio-qtest.py" "$SOURCE_DIR"
+echo "Applied isolated T8015 AP GPIO QTest fixture (no stock GPIO service)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 
