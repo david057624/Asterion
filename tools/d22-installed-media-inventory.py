@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Metadata-only inventory of selected 20F66 installed-OS restore components.
+"""Metadata-only inventory of selected 20F66 installed-OS and named IOP restore components.
 
 A stock IPSW is neither an installed disk nor signed boot authorization.
 Stream the complete ZIP only for its pinned archive SHA256; open only bounded
@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import plistlib
+import re
 import stat
 import sys
 import tempfile
@@ -69,6 +70,75 @@ def read_metadata(archive, name, *, optional=False):
 def manifest_role(role):
     # Include actual named entries, not inferred APFS volume mappings.
     return role == "OS" or role.startswith("Cryptex") or "SystemVolume" in role
+
+
+# Deliberately narrow naming heuristics. A name is only a candidate, never
+# proof of actual payload type, device compatibility, availability or boot.
+# RestoreANS and ANS/RTKit/IOP forms are distinct from unrelated substrings
+# such as "Transport" or "FirmwareUpdater". Search only the selected identity,
+# including its own declared paths, never other boards or unreferenced ZIP
+# members. Firmware may be packaged under a different role or nested image.
+_IOP_ROLE = re.compile(
+    r"(?:[A-Za-z][A-Za-z0-9]{0,23},)?(?:Restore)?(?:Apple)?"
+    r"(?:(?P<ans>(?:IOP)?R?ANS[0-9]*)|(?P<rtkit>RTKit(?:OS)?)|(?P<iop>IOP))"
+    r"(?:[-_,]?(?:Firmware|FW|Image))?(?:,[0-9]{1,3})?",
+    re.IGNORECASE)
+_IOP_PATH = re.compile(
+    r"(?:^|[./_-])(?:(?P<ans>r?ans[0-9]*)|(?P<rtkit>rtkit(?:os)?)|(?P<iop>iop))"
+    r"(?:[-_]?(?:firmware|fw|image))?(?=$|[./_-])", re.IGNORECASE)
+_T8015_PATH = re.compile(r"(?:^|[./_-])t8015(?=$|[./_-])", re.IGNORECASE)
+
+
+def iop_name_evidence(key, entry):
+    evidence = set()
+    if isinstance(key, str):
+        match = _IOP_ROLE.fullmatch(key)
+        if match:
+            evidence.add("manifest_role:" + match.lastgroup)
+    info = entry.get("Info") if isinstance(entry, dict) else None
+    path = info.get("Path") if isinstance(info, dict) else None
+    if isinstance(path, str):
+        for match in _IOP_PATH.finditer(path):
+            evidence.add("declared_path:" + match.lastgroup)
+    return sorted(evidence)
+
+
+def inventory_named_iop(archive, entries):
+    candidates = {}
+    for key, entry in sorted(entries.items()):
+        evidence = iop_name_evidence(key, entry)
+        if not evidence:
+            continue
+        item = describe_component(archive, key, entry)
+        # Separate iBoot-stage declaration seen in the public restore client.
+        # As with all flags, this is a manifest claim, not observed loading.
+        for scope, declared in (("entry", entry), ("info", entry["Info"])):
+            stage = declared.get("IsLoadedByiBootStage1")
+            if isinstance(stage, bool):
+                item["manifest_flags"][scope + ".IsLoadedByiBootStage1"] = stage
+        item["name_match_evidence"] = evidence
+        item["path_mentions_t8015"] = bool(
+            item["path"] and _T8015_PATH.search(item["path"]))
+        candidates[key] = item
+    if not candidates:
+        status = "no_explicit_named_candidates_in_selected_identity"
+    elif any(not item["archive_member_present"] for item in candidates.values()):
+        status = "named_candidates_with_missing_archive_members"
+    else:
+        status = "named_candidate_metadata_only"
+    return {
+        "selected_identity_named_ans_rtkit_iop_candidates": candidates,
+        "named_candidate_status": status,
+        "matching_t8015_ans_firmware_availability": "unknown",
+        "matching_t8015_ans_firmware_verified": False,
+        "ans_firmware_loading_context_verified": False,
+        "ans_rtkit_transport_verified": False,
+        "scope": "Selected BuildIdentity role and declared path naming only; "
+                 "directory entry sizes and manifest declarations, no payload "
+                 "read or digest validation. Empty results do not prove absence: "
+                 "firmware may use other names or be nested in other restore "
+                 "components. No firmware compatibility, loading or authorization verified.",
+    }
 
 
 def describe_component(archive, key, entry):
@@ -134,6 +204,7 @@ def inventory(archive, product):
         "restore_plist_sha256": restore_sha,
         "selected_declared_installed_os_components": components,
         "restore_plist_declared_system_images": restore_images,
+        "ans_rtkit_iop_firmware_metadata": inventory_named_iop(archive, entries),
         "missing_inventory_reference_roles": missing,
         "roles_without_archive_member": unavailable,
         "inventory_status": "incomplete_manifest_inventory" if missing or unavailable else "metadata_inventory_only",
