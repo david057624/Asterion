@@ -940,6 +940,10 @@ echo "Applied optional USB first-access observer (default hidden; no USB control
 python3 "$GITHUB_WORKSPACE/patches/d22-qemu/pid1-wait-trace/install.py" "$SOURCE_DIR"
 echo "Applied optional exact-stock PID1 wait-origin diagnostic (default off)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
+# Explicit exact-stock, error-only AES first access, never a crypto service.
+python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-aes-cold-discovery.py" "$SOURCE_DIR"
+echo "Applied optional AES first-access observer (default hidden; no keys, DMA or hardware)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 

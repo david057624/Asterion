@@ -23,6 +23,12 @@ on:
         required: false
         default: false
 
+      aes_cold_discovery:
+        description: "Observe first stock D22 AES register access (no crypto provider); exclusive diagnostic only"
+        type: boolean
+        required: false
+        default: false
+
 permissions:
   contents: read
   pull-requests: read
@@ -34,6 +40,7 @@ jobs:
       d22: ${{ steps.filter.outputs.d22 }}
       ans_discovery: ${{ steps.filter.outputs.ans_discovery }}
       usb_cold_discovery: ${{ steps.filter.outputs.usb_cold_discovery }}
+      aes_cold_discovery: ${{ steps.filter.outputs.aes_cold_discovery }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -54,6 +61,9 @@ jobs:
               - 'ci/d22-usb-cold-discovery.py'
               - 'ci/d22-usb-cold-gates.py'
               - 'tests/test_d22_usb_cold_discovery.py'
+              - 'ci/d22-aes-cold-discovery.py'
+              - 'ci/d22-aes-cold-gates.py'
+              - 'tests/test_d22_aes_cold_discovery.py'
               - 'ci/d22-ans-discovery.py'
               - 'ci/d22-ans-discovery-gates.py'
               - 'tests/test-t8015-ans-discovery.c'
@@ -114,6 +124,14 @@ jobs:
               - 'ci/d22-usb-cold-discovery.py'
               - 'ci/d22-usb-cold-gates.py'
               - 'tests/test_d22_usb_cold_discovery.py'
+
+            aes_cold_discovery:
+              - 'patches/d22-qemu/apple-t8015-aes-cold-discovery.c'
+              - 'patches/d22-qemu/apple-t8015-aes-cold-discovery.h'
+              - 'patches/d22-qemu/install-aes-cold-discovery.py'
+              - 'ci/d22-aes-cold-discovery.py'
+              - 'ci/d22-aes-cold-gates.py'
+              - 'tests/test_d22_aes_cold_discovery.py'
 
   check-windows:
     runs-on: windows-latest
@@ -767,5 +785,88 @@ jobs:
             ${{ runner.temp }}/usb-cold-classifier.txt
             ${{ runner.temp }}/usb-cold-gates.txt
             ${{ runner.temp }}/usb-cold-discovery.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  d22-aes-cold-observe:
+    name: Observe first stock AES access (cold diagnostic only)
+    needs: [detect-changes, d22-qemu-baseline, d22-firmware-assets]
+    if: >-
+      always() &&
+      needs.detect-changes.result == 'success' &&
+      needs.d22-qemu-baseline.result == 'success' &&
+      needs.d22-firmware-assets.result == 'success' &&
+      ((github.event_name == 'workflow_dispatch' &&
+        inputs.aes_cold_discovery && inputs.restore_product == 'iPhone10,3' &&
+        !inputs.ans_discovery && !inputs.usb_cold_discovery) ||
+       (github.event_name == 'push' &&
+        needs.detect-changes.outputs.aes_cold_discovery == 'true' &&
+        needs.detect-changes.outputs.ans_discovery != 'true' &&
+        needs.detect-changes.outputs.usb_cold_discovery != 'true'))
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out Asterion
+        uses: actions/checkout@v4
+
+      - name: Download D22 QEMU build
+        uses: actions/download-artifact@v4
+        with:
+          name: asterion-d22-qemu-build
+          path: d22-artifact
+
+      - name: Download full-IPSW-verified metadata and decoded inputs
+        uses: actions/download-artifact@v4
+        with:
+          name: asterion-d22-firmware-assets
+          path: firmware-artifact
+
+      - name: Install QEMU runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfdt1 libaio1 liblzo2-2 libjpeg-turbo8
+          chmod +x d22-artifact/bin/qemu-system-aarch64
+
+      - name: Retrieve official restore components only (validated Range and digest)
+        run: |
+          set -euo pipefail
+          python3 tools/d22-restore-range.py \
+            --metadata "$GITHUB_WORKSPACE/firmware-artifact/buildmanifest-metadata.json" \
+            --output "$RUNNER_TEMP/aes-cold-restore-raw" \
+            --report "$RUNNER_TEMP/aes-cold-fetch.json"
+          python3 tools/d22-prepare-restore.py "$RUNNER_TEMP/aes-cold-restore-raw" \
+            --output "$RUNNER_TEMP/aes-cold-restore-prepared"
+
+      - name: Verify cold AES classifier and compiled exclusive negative gates
+        run: |
+          set -euo pipefail
+          python3 -B tests/test_d22_aes_cold_discovery.py 2>&1 | tee "$RUNNER_TEMP/aes-cold-classifier.txt"
+          python3 -B ci/d22-aes-cold-gates.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" | tee "$RUNNER_TEMP/aes-cold-gates.txt"
+          for gate in DEFAULT_HIDDEN QTEST_REJECTED TCG_QTEST_FRONTEND_REJECTED BACKEND_REJECTED BAD_LAYOUT_REJECTED BAD_MODEL_REJECTED BAD_TARGET_REJECTED BAD_IRQ_PARENT_REJECTED SYNTHETIC_ASSETS_REJECTED ANS_PROFILE_CONFLICT USB_COLD_PROFILE_CONFLICT USB_QTEST_PROFILE_CONFLICT PID1_WAIT_PROFILE_CONFLICT; do
+            grep -Fxq "ASTERION_D22_AES_COLD_$gate" "$RUNNER_TEMP/aes-cold-gates.txt"
+          done
+
+      - name: Observe one bounded genuine stock restore cold AES profile
+        run: |
+          set -euo pipefail
+          python3 -B ci/d22-aes-cold-discovery.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
+            "$GITHUB_WORKSPACE/firmware-artifact/kernelcache.arm64" \
+            "$RUNNER_TEMP/aes-cold-restore-prepared" \
+            "$RUNNER_TEMP/aes-cold-discovery.json" --metadata "$GITHUB_WORKSPACE/firmware-artifact/buildmanifest-metadata.json" --seconds 300
+          test -s "$RUNNER_TEMP/aes-cold-discovery.json"
+
+      - name: Upload only cold AES bounded metadata and synthetic gate proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: asterion-d22-aes-cold-discovery
+          path: |
+            ${{ runner.temp }}/aes-cold-classifier.txt
+            ${{ runner.temp }}/aes-cold-gates.txt
+            ${{ runner.temp }}/aes-cold-discovery.json
           if-no-files-found: warn
           retention-days: 14
