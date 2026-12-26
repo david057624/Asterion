@@ -14,7 +14,16 @@
 #define D22_WAIT_TEXT_START UINT64_C(0xfffffff0071b4000)
 #define D22_WAIT_TEXT_END UINT64_C(0xfffffff007830000)
 #define D22_WAIT_LIMIT 4096
-enum D22WaitKind { D22_WAIT_NONE, D22_WAIT_CALL, D22_WAIT_ENTER, D22_WAIT_RETURN };
+#define D22_GATE_WAIT UINT64_C(0xfffffff007211784)
+#define D22_GATE_BLOCK_CALL UINT64_C(0xfffffff0072118c8)
+#define D22_GATE_MTX_CALL UINT64_C(0xfffffff007211fd0)
+#define D22_GATE_RW_CALL UINT64_C(0xfffffff00721172c)
+#define D22_IMG4_GATE_CALL UINT64_C(0xfffffff0056e73c8)
+#define D22_IMG4_GATE_STUB UINT64_C(0xfffffff0056fcfbc)
+#define D22_APFS_GATE_CALL UINT64_C(0xfffffff0061f78e4)
+#define D22_APFS_GATE_STUB UINT64_C(0xfffffff006261a24)
+enum D22WaitKind { D22_WAIT_NONE, D22_WAIT_CALL, D22_WAIT_ENTER, D22_WAIT_RETURN,
+                   D22_WAIT_GATE_UPSTREAM, D22_WAIT_GATE_WRAPPER };
 typedef struct D22WaitRecord {
     uint64_t thread, tid, event; /* transient, never output thread/event */
     uint64_t pc, target;
@@ -32,6 +41,23 @@ static inline enum D22WaitKind d22_wait_classify(uint64_t pc, uint32_t insn,
 {
     uint64_t rel;
     *target = 0;
+    /* Exact linked 20F66 BL callsites only. PLK text is otherwise excluded.
+     * AppleImage4 and APFS each have one literal branch to the corresponding
+     * ADRP/LDR/BR stub, whose exact linked GOT slot points to the wrapper.
+     * No general register capture or indirect target guessing. */
+    if (pc == D22_IMG4_GATE_CALL && insn == 0x940056fd) {
+        *target = D22_IMG4_GATE_STUB;
+        return D22_WAIT_GATE_UPSTREAM;
+    }
+    if (pc == D22_APFS_GATE_CALL && insn == 0x9401a850) {
+        *target = D22_APFS_GATE_STUB;
+        return D22_WAIT_GATE_UPSTREAM;
+    }
+    if ((pc == D22_GATE_MTX_CALL && insn == 0x97fffded) ||
+        (pc == D22_GATE_RW_CALL && insn == 0x94000016)) {
+        *target = D22_GATE_WAIT;
+        return D22_WAIT_GATE_WRAPPER;
+    }
     if (pc < D22_WAIT_TEXT_START || pc >= D22_WAIT_TEXT_END || (pc & 3)) {
         return D22_WAIT_NONE;
     }
@@ -101,6 +127,53 @@ d22_wait_pending_call(const D22WaitRecord *r, size_t n, size_t entry)
             }
             return NULL;
         }
+    }
+    return NULL;
+}
+/* Additional evidence MUST be the two immediately preceding same-thread
+ * records before the already-proven block call. Exact wrapper pairing
+ * prevents a stale or different-subsystem branch from being attributed to
+ * this wait. Other-thread records do not count as call-chain events.
+ * No upstream claim if any required record is missing/intervening. */
+static inline const D22WaitRecord *
+d22_wait_gate_upstream(const D22WaitRecord *r, size_t n, size_t call,
+                        const D22WaitRecord **wrapper)
+{
+    const D22WaitRecord *w = NULL, *u = NULL;
+    size_t i;
+    *wrapper = NULL;
+    if (call >= n || r[call].kind != D22_WAIT_CALL ||
+        r[call].pc != D22_GATE_BLOCK_CALL || r[call].target != D22_WAIT_ENTRY) {
+        return NULL;
+    }
+    for (i = call; i > 0; ) {
+        --i;
+        if (r[i].thread != r[call].thread || r[i].tid != r[call].tid) {
+            continue;
+        }
+        if (!w) {
+            if (r[i].kind != D22_WAIT_GATE_WRAPPER ||
+                r[i].target != D22_GATE_WAIT) {
+                return NULL;
+            }
+            w = &r[i];
+        } else {
+            if (r[i].kind != D22_WAIT_GATE_UPSTREAM) {
+                return NULL;
+            }
+            u = &r[i];
+            break;
+        }
+    }
+    if (!w || !u) {
+        return NULL;
+    }
+    if ((w->pc == D22_GATE_MTX_CALL && u->pc == D22_IMG4_GATE_CALL &&
+         u->target == D22_IMG4_GATE_STUB) ||
+        (w->pc == D22_GATE_RW_CALL && u->pc == D22_APFS_GATE_CALL &&
+         u->target == D22_APFS_GATE_STUB)) {
+        *wrapper = w;
+        return u;
     }
     return NULL;
 }

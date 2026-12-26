@@ -218,6 +218,7 @@ void HELPER(d22_wait_trace)(CPUARMState *env, uint64_t pc,
 static void d22_wait_stop(void *opaque, bool running, RunState state)
 {
     const D22WaitRecord *entry = NULL, *call = NULL;
+    const D22WaitRecord *upstream = NULL, *wrapper = NULL;
     unsigned i, matches = 0;
     CPUState *cs;
     (void)opaque;
@@ -255,14 +256,26 @@ static void d22_wait_stop(void *opaque, bool running, RunState state)
         }
     }
     if (matches == 1 && entry && call) {
+        upstream = d22_wait_gate_upstream(d22_wait_records, d22_wait_count,
+                                         call-d22_wait_records, &wrapper);
         fprintf(stderr, "ASTERION_D22_PID1_WAIT_TRACE {\"status\":\"matched_outstanding_block\","
                 "\"tid\":%" PRIu64 ",\"caller_pc\":\"0x%" PRIx64 "\","
                 "\"branch_target\":\"0x%" PRIx64 "\",\"block_entry_pc\":\"0x%" PRIx64 "\","
                 "\"event_equal\":true,\"common_return_observed\":false,\"state_wait\":true,"
                 "\"target_exec_verified\":true,\"attempts\":%u,\"target_records\":%u,"
-                "\"mapping_rejects\":%u,\"overflow\":false}\n",
+                "\"mapping_rejects\":%u,\"overflow\":false",
                 entry->tid, call->pc, call->target, entry->pc, d22_wait_attempts,
                 d22_wait_count, d22_wait_mapping_rejects);
+        if (upstream && wrapper) {
+            fprintf(stderr, ",\"upstream_status\":\"verified_exact_gate_chain\","
+                    "\"upstream_caller_pc\":\"0x%" PRIx64 "\","
+                    "\"upstream_stub_pc\":\"0x%" PRIx64 "\","
+                    "\"wrapper_call_pc\":\"0x%" PRIx64 "\"",
+                    upstream->pc, upstream->target, wrapper->pc);
+        } else {
+            fputs(",\"upstream_status\":\"not_verified\"", stderr);
+        }
+        fputs("}\n", stderr);
     } else {
         fprintf(stderr, "ASTERION_D22_PID1_WAIT_TRACE {\"status\":\"no_verified_causal_callsite\","
                 "\"attempts\":%u,\"target_records\":%u,\"mapping_rejects\":%u,"
