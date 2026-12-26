@@ -848,6 +848,28 @@ jobs:
             grep -Fxq "ASTERION_D22_AES_COLD_$gate" "$RUNNER_TEMP/aes-cold-gates.txt"
           done
 
+      - name: Verify stock AES paused startup-only construction (no guest execution)
+        run: |
+          set -euo pipefail
+          python3 -B ci/d22-aes-cold-discovery.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
+            "$GITHUB_WORKSPACE/firmware-artifact/kernelcache.arm64" \
+            "$RUNNER_TEMP/aes-cold-restore-prepared" \
+            "$RUNNER_TEMP/aes-cold-startup.json" --metadata "$GITHUB_WORKSPACE/firmware-artifact/buildmanifest-metadata.json" --startup-only --seconds 10
+          test -s "$RUNNER_TEMP/aes-cold-startup.json"
+          python3 - "$RUNNER_TEMP/aes-cold-startup.json" <<'PY_STARTUP'
+          import json, sys
+          from pathlib import Path
+          r=json.loads(Path(sys.argv[1]).read_text())
+          assert r["diagnostic_mode"]=="startup-only-paused"
+          assert r["startup_only_verified"] is True and r["cpu_execution_requested"] is False
+          assert r["bounded_seconds"]==10 and r["process_status"]=={"exit_status":None,"timed_out":True}
+          assert r["marker_transcript"]==["ASTERION_D22_AES_COLD_MODE_ONLY no_hardware=1 no_dma=1 no_keys=1 max_trace=1"]
+          assert r["first_access"] is None and r["stop_reason"] is None
+          assert not r["actual_guest_aes_verified"] and not r["crypto_verified"] and not r["normal_ios_boot_verified"]
+          PY_STARTUP
+
       - name: Observe one bounded genuine stock restore cold AES profile
         run: |
           set -euo pipefail
@@ -858,6 +880,16 @@ jobs:
             "$RUNNER_TEMP/aes-cold-restore-prepared" \
             "$RUNNER_TEMP/aes-cold-discovery.json" --metadata "$GITHUB_WORKSPACE/firmware-artifact/buildmanifest-metadata.json" --seconds 300
           test -s "$RUNNER_TEMP/aes-cold-discovery.json"
+          python3 - "$RUNNER_TEMP/aes-cold-startup.json" "$RUNNER_TEMP/aes-cold-discovery.json" <<'PY_PAIR'
+          import json, sys
+          from pathlib import Path
+          startup,guest=(json.loads(Path(p).read_text()) for p in sys.argv[1:])
+          for k in ("qemu_sha256","stock_product","stock_board","input_sha256","metadata_sha256"):
+              assert startup[k]==guest[k], k
+          assert guest["diagnostic_mode"]=="guest-first-access"
+          assert guest["startup_only_verified"] is False and guest["cpu_execution_requested"] is True
+          assert guest["bounded_seconds"]==300
+          PY_PAIR
 
       - name: Upload only cold AES bounded metadata and synthetic gate proof
         if: always()
@@ -867,6 +899,7 @@ jobs:
           path: |
             ${{ runner.temp }}/aes-cold-classifier.txt
             ${{ runner.temp }}/aes-cold-gates.txt
+            ${{ runner.temp }}/aes-cold-startup.json
             ${{ runner.temp }}/aes-cold-discovery.json
           if-no-files-found: warn
           retention-days: 14

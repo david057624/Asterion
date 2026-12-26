@@ -260,12 +260,40 @@ static const MemoryRegionOps ops = {
     .valid.min_access_size = 1, .valid.max_access_size = 8, .valid.unaligned = true,
     .impl.min_access_size = 1, .impl.max_access_size = 8, .impl.unaligned = true,
 };
+/* The security aperture lies inside the existing wide, low-priority PMGR
+ * fallback, which deliberately permits concrete device precedence. Only this
+ * exact fully visible I/O section of the pinned PMGR backing may overlap.
+ * No PMGR behavior or mapping outside the 0x4000 observer is changed. */
+static bool exact_pmgr_fallback(const AesColdRegion *r,
+                                const MemoryRegionSection *section)
+{
+    MemoryRegion *mr = section->mr;
+    Object *owner = mr ? memory_region_owner(mr) : NULL;
+    const char *name = mr ? memory_region_name(mr) : NULL;
+
+    return r->base == UINT64_C(0x2352d0000) && r->size == 0x4000 &&
+           mr && owner && name &&
+           !strcmp(name, "apple.t8015-pmgr") &&
+           !strcmp(object_get_typename(owner), "apple.t8015-pmgr") &&
+           mr->container == get_system_memory() &&
+           mr->addr == UINT64_C(0x235200000) && mr->priority == -10 &&
+           memory_region_size(mr) == 0x100000 &&
+           !mr->alias && !memory_region_is_ram(mr) &&
+           !memory_region_is_rom(mr) && !memory_region_is_romd(mr) &&
+           !memory_region_is_ram_device(mr) &&
+           !section->readonly && !section->nonvolatile &&
+           section->offset_within_address_space == r->base &&
+           section->offset_within_region == 0xd0000 &&
+           int128_eq(section->size, int128_make64(r->size));
+}
+
 bool apple_t8015_aes_cold_create(Object *owner, Error **errp)
 {
     static const char *const names[] = {
         "t8015.aes-cold.main", "t8015.aes-cold.security",
     };
     unsigned i;
+    bool pmgr_overlap = false;
     if (!cold.requested) {
         return true;
     }
@@ -277,15 +305,24 @@ bool apple_t8015_aes_cold_create(Object *owner, Error **errp)
         AesColdRegion *r = &cold.regions[i];
         MemoryRegionSection s = memory_region_find(get_system_memory(), r->base, r->size);
         if (s.mr) {
+            bool expected = i == 1 && exact_pmgr_fallback(r, &s);
             memory_region_unref(s.mr);
-            error_setg(errp, "ASTERION_D22_AES_COLD_REJECTED: existing MMIO overlap");
-            return false;
+            if (!expected) {
+                error_setg(errp, "ASTERION_D22_AES_COLD_REJECTED: existing MMIO overlap");
+                return false;
+            }
+            pmgr_overlap = true;
         }
     }
     for (i = 0; i < ARRAY_SIZE(cold.regions); ++i) {
         AesColdRegion *r = &cold.regions[i];
         memory_region_init_io(&r->mmio, owner, &ops, r, names[i], r->size);
-        memory_region_add_subregion(get_system_memory(), r->base, &r->mmio);
+        if (i == 1 && pmgr_overlap) {
+            memory_region_add_subregion_overlap(get_system_memory(), r->base,
+                                                &r->mmio, 0);
+        } else {
+            memory_region_add_subregion(get_system_memory(), r->base, &r->mmio);
+        }
     }
     fprintf(stderr, "ASTERION_D22_AES_COLD_MODE_ONLY no_hardware=1 no_dma=1 no_keys=1 max_trace=1\n");
     return true;

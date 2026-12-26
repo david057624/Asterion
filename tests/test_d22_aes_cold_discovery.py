@@ -28,6 +28,27 @@ class AESColdClassifier(unittest.TestCase):
                       [m.MODE,A.replace("seq=1","seq=2"),m.STOP],
                       [m.MODE,A.replace("region=main","region=security"),m.STOP]):
             with self.subTest(lines=lines),self.assertRaises(ValueError):m.classify(lines)
+    def test_paused_startup_is_distinct_and_no_access_only(self):
+        command=["qemu","-M","fake", "-no-reboot"]
+        self.assertEqual(m.startup_command(command,True),command+["-S"])
+        self.assertEqual(m.startup_command(command,False),command)
+        with self.assertRaises(ValueError):m.startup_command(command+["-S"],False)
+        paused=m.verify_mode(m.classify([m.MODE]),{"exit_status":None,"timed_out":True},True)
+        self.assertEqual(paused,{"diagnostic_mode":"startup-only-paused","startup_only_verified":True,"cpu_execution_requested":False})
+        with self.assertRaises(ValueError):m.verify_mode(m.classify([m.MODE,A,m.STOP]),{"exit_status":0,"timed_out":False},True)
+        with self.assertRaises(ValueError):m.verify_mode(m.classify([m.MODE]),{"exit_status":0,"timed_out":False},True)
+        actual=m.verify_mode(m.classify([m.MODE,A,m.STOP]),{"exit_status":0,"timed_out":False},False)
+        self.assertEqual(actual,{"diagnostic_mode":"guest-first-access","startup_only_verified":False,"cpu_execution_requested":True})
+    def test_rejection_reason_allowlist_only(self):
+        for reason in m.REJECT_REASONS:
+            with self.assertRaises(ValueError) as ctx:m.classify(["private preceding log",m.REJECT_PREFIX+reason])
+            self.assertEqual(str(ctx.exception),m.REJECT_PREFIX+reason)
+            with self.assertRaises(ValueError) as ctx:m.classify(["qemu-system-aarch64: "+m.REJECT_PREFIX+reason])
+            self.assertEqual(str(ctx.exception),m.REJECT_PREFIX+reason)
+        for line in (m.REJECT_PREFIX+"secret value",m.REJECT_PREFIX+"existing MMIO overlap 0x123", " "+m.REJECT_PREFIX+"existing MMIO overlap"):
+            with self.assertRaises(ValueError) as ctx:m.classify([line])
+            self.assertNotIn(line.strip(),str(ctx.exception))
+        with self.assertRaisesRegex(ValueError,"unexpected AES cold marker"):m.classify([m.MODE,m.REJECT_PREFIX+"existing MMIO overlap"])
     def test_only_exact_selected_d22_for_actual_profile(self):
         for product,board in (("iPhone10,3","D22AP"),("iPhone10,6","D221AP"),("iPhone10,3","D221AP")):
             provenance={"stock_product":product,"stock_board":board}
