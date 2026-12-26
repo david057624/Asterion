@@ -1,10 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * Isolated QTest-only caller-key AES command fixture. The v2 FIFO command
- * fields are corroborated by the stock D22 driver and public m1n1 register
- * experiments; logical word byte order follows the latter, not a measured
- * A11 bus contract. No real completion, IRQ, security aperture, hardware
- * key service, nonce, provider registration, or guest capability.
+ * Legacy isolated QTest caller-key AES fixture, plus explicit virtual
+ * ordinary-only profile. V2 FIFO framing and barrier/tag/IRQ register use
+ * are corroborated by the stock D22 consumer and public m1n1 experiments;
+ * word byte order and bounded token, stop and fault policy are explicitly
+ * virtual, not measured A11 reset or timing. No protected key service,
+ * nonce/authorization, provider readiness, or default guest capability.
+ * Consumer reference: 20F66 XNU driver barrier writer 0x626804c and
+ * completion worker 0x62680d0; m1n1 1c6e5d8914628250709350418546f6bdc426f8cd
+ * proxyclient/m1n1/hw/aes.py independently corroborates control/IRQ fields.
  */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
@@ -14,14 +18,24 @@
 #include "exec/memory.h"
 #include "crypto/cipher.h"
 #include "hw/arm/apple-t8015-aes-caller-key-probe.h"
+#include "hw/arm/apple-t8015-aes-virtual-policy.h"
+#include "hw/irq.h"
+#include "hw/qdev-core.h"
 #include "sysemu/block-backend.h"
 #include "sysemu/qtest.h"
 #include "sysemu/reset.h"
 
 #define AES_BASE UINT64_C(0x22e008000)
 #define AES_PAGE UINT64_C(0x1000)
+#define AES_VIRTUAL_APERTURE UINT64_C(0x4000)
 #define FIFO 0x200u
 #define FIFO_LEVEL 0x24u
+#define CONTROL 0x08u
+#define IRQ_STATUS 0x18u
+#define IRQ_ENABLE 0x1cu
+#define COMPLETION 0x30u
+#define IRQ_FLAG (1u << 5)
+#define COMPLETION_CAPACITY 16u /* explicit virtual bound, not silicon depth */
 /* Private synthetic controls, NOT Apple MMIO registers. */
 #define FIXTURE_RESULT 0xff0u
 #define FIXTURE_RESET 0xff4u
@@ -45,6 +59,11 @@ typedef struct AESCallerFixture {
     bool iv_valid[2];
     uint32_t words[COMMAND_WORDS];
     unsigned have, want, result;
+    bool virtual_mode, started, data_credit;
+    qemu_irq irq;
+    uint8_t tokens[COMPLETION_CAPACITY];
+    unsigned token_head, token_count;
+    uint32_t irq_status, irq_enable;
 } AESCallerFixture;
 
 static void wipe(void *data, size_t len)
@@ -58,6 +77,24 @@ static bool fixture_allowed(void)
 {
     return qtest_enabled() && qtest_driver() && !blk_next(NULL);
 }
+static bool allowed(AESCallerFixture *s)
+{
+    return s->virtual_mode ? apple_t8015_aes_virtual_access_allowed() : fixture_allowed();
+}
+static void update_irq(AESCallerFixture *s)
+{
+    if (s->virtual_mode) {
+        qemu_set_irq(s->irq, !!(s->irq_status & s->irq_enable & IRQ_FLAG));
+    }
+}
+static void clear_virtual_completion(AESCallerFixture *s)
+{
+    wipe(s->tokens, sizeof(s->tokens));
+    s->token_head = s->token_count = 0;
+    s->data_credit = false;
+    s->irq_status = 0;
+    update_irq(s);
+}
 static void clear_state(AESCallerFixture *s)
 {
     wipe(s->keys, sizeof(s->keys));
@@ -70,11 +107,20 @@ static void fixture_reset(void *opaque)
 {
     AESCallerFixture *s = opaque;
     clear_state(s);
+    if (s->virtual_mode) {
+        s->started = false;
+        s->irq_enable = 0;
+        clear_virtual_completion(s);
+    }
     s->result = IDLE;
 }
 static void fail(AESCallerFixture *s, unsigned result)
 {
     clear_state(s);
+    if (s->virtual_mode) {
+        s->started = false;
+        clear_virtual_completion(s);
+    }
     s->result = result;
 }
 static bool dma_range(AESCallerFixture *s, uint64_t addr, size_t len,
@@ -83,7 +129,7 @@ static bool dma_range(AESCallerFixture *s, uint64_t addr, size_t len,
     MemoryRegionSection section;
     bool ok;
     const uint64_t limit = UINT64_C(1) << 36;
-    if (!fixture_allowed() || !len || addr >= limit ||
+    if (!allowed(s) || !len || addr >= limit ||
         (uint64_t)len > limit - addr || addr < s->ram_base ||
         addr - s->ram_base >= s->ram_size ||
         (uint64_t)len > s->ram_size - (addr - s->ram_base)) {
@@ -234,11 +280,32 @@ static void complete(AESCallerFixture *s)
             result = INVALID;
         } else {
             result = cipher_data(s, &s->keys[slot], ivslot, src, dst, n);
+            if (result == OK && s->virtual_mode) {
+                s->data_credit = true;
+            }
             if (result == OK && s->keys[slot].mode) {
                 /* Explicit synthetic one-shot IV policy: no guessed chaining. */
                 wipe(s->iv[ivslot], 16);
                 s->iv_valid[ivslot] = false;
             }
+        }
+    } else if (op == 8 && s->virtual_mode) {
+        /* Barrier token follows actual completed caller-key data only.
+         * The tag and irq-request fields are observed stock framing.
+         * One or more actual successful DATA commands since the last
+         * barrier provide one completion credit (grouped segments).
+         * This bounded policy is deliberately virtual, not silicon. */
+        if (!s->data_credit || s->token_count == COMPLETION_CAPACITY) {
+            result = INVALID;
+        } else {
+            unsigned tail = (s->token_head + s->token_count) % COMPLETION_CAPACITY;
+            s->tokens[tail] = (uint8_t)h;
+            s->token_count++;
+            s->data_credit = false;
+            if (h & (1u << 27)) {
+                s->irq_status |= IRQ_FLAG;
+            }
+            update_irq(s);
         }
     } else {
         result = UNSUPPORTED;
@@ -284,6 +351,12 @@ static void fifo_word(AESCallerFixture *s, uint32_t word)
                 return;
             }
             s->want = 4;
+        } else if (op == 8 && s->virtual_mode) {
+            if (word & ~UINT32_C(0xf80000ff)) {
+                fail(s, INVALID);
+                return;
+            }
+            s->want = 1;
         } else {
             fail(s, UNSUPPORTED);
             return;
@@ -298,50 +371,132 @@ static void fifo_word(AESCallerFixture *s, uint32_t word)
         complete(s);
     }
 }
+static MemTxResult virtual_fault(AESCallerFixture *s, hwaddr addr,
+                                  unsigned size, bool write, unsigned op,
+                                  unsigned result)
+{
+    if (s->result < UNSUPPORTED) {
+        fail(s, result);
+    }
+    apple_t8015_aes_virtual_boundary(AES_BASE + addr, size, write, op);
+    return MEMTX_ERROR;
+}
 static MemTxResult io_read(void *opaque, hwaddr addr, uint64_t *value,
                            unsigned size, MemTxAttrs attrs)
 {
     AESCallerFixture *s = opaque;
     (void)attrs;
     *value = 0;
-    if (!fixture_allowed() || size != 4) {
-        return MEMTX_ERROR;
+    if (!allowed(s) || size != 4) {
+        return s->virtual_mode ? virtual_fault(s, addr, size, false, 0, INVALID) : MEMTX_ERROR;
     }
     switch (addr) {
     case FIFO_LEVEL:
-        /* Only partial command count; no physical ready/empty/full bits. */
-        *value = s->have << 8;
+        /* Pending word count; virtual empty bit reflects actual parser state. */
+        *value = (s->have << 8) | (s->virtual_mode && !s->have ? 2u : 0u);
         return MEMTX_OK;
     case FIXTURE_RESULT:
-        *value = s->result;
-        return MEMTX_OK;
+        if (!s->virtual_mode || fixture_allowed()) {
+            *value = s->result;
+            return MEMTX_OK;
+        }
+        break;
+    case IRQ_STATUS:
+        if (s->virtual_mode) {
+            *value = s->irq_status;
+            return MEMTX_OK;
+        }
+        break;
+    case IRQ_ENABLE:
+        if (s->virtual_mode) {
+            *value = s->irq_enable;
+            return MEMTX_OK;
+        }
+        break;
+    case COMPLETION:
+        if (s->virtual_mode) {
+            if (!s->token_count) {
+                *value = 0x100u; /* observed empty-token sentinel */
+            } else {
+                *value = s->tokens[s->token_head];
+                s->tokens[s->token_head] = 0;
+                s->token_head = (s->token_head + 1) % COMPLETION_CAPACITY;
+                s->token_count--;
+            }
+            /* IRQ flag is W1C, independent of token consumption. */
+            return MEMTX_OK;
+        }
+        break;
     default:
-        return MEMTX_ERROR;
+        break;
     }
+    return s->virtual_mode ? virtual_fault(s, addr, size, false, 0, UNSUPPORTED) : MEMTX_ERROR;
 }
 static MemTxResult io_write(void *opaque, hwaddr addr, uint64_t value,
                             unsigned size, MemTxAttrs attrs)
 {
     AESCallerFixture *s = opaque;
     (void)attrs;
-    if (!fixture_allowed() || size != 4 || value > UINT32_MAX) {
-        return MEMTX_ERROR;
+    if (!allowed(s) || size != 4 || value > UINT32_MAX) {
+        return s->virtual_mode ? virtual_fault(s, addr, size, true, 0, INVALID) : MEMTX_ERROR;
     }
-    if (addr == FIFO) {
-        fifo_word(s, (uint32_t)value);
-        return MEMTX_OK;
-    }
-    if (addr == FIXTURE_RESET && value == 1) {
+    if (addr == FIXTURE_RESET && value == 1 && (!s->virtual_mode || fixture_allowed())) {
         fixture_reset(s);
         return MEMTX_OK;
     }
-    return MEMTX_ERROR;
+    if (addr == FIFO) {
+        /* Only the command class is logged on a fault, never its body. */
+        unsigned op = s->have ? s->words[0] >> 28 : (uint32_t)value >> 28;
+        if (s->virtual_mode && (!s->started || s->result >= UNSUPPORTED)) {
+            return virtual_fault(s, addr, size, true, op, INVALID);
+        }
+        fifo_word(s, (uint32_t)value);
+        if (s->virtual_mode && s->result >= UNSUPPORTED) {
+            apple_t8015_aes_virtual_boundary(AES_BASE + addr, size, true, op);
+            return MEMTX_ERROR;
+        }
+        return MEMTX_OK;
+    }
+    if (s->virtual_mode && s->result < UNSUPPORTED) {
+        if (addr == CONTROL && value == 1 && !s->started) {
+            s->started = true;
+            return MEMTX_OK;
+        }
+        if (addr == CONTROL && value == 2 && s->started && !s->have &&
+            !s->data_credit && !s->token_count && !s->irq_status) {
+            clear_state(s); /* explicit virtual stop/wipe policy */
+            s->started = false;
+            return MEMTX_OK;
+        }
+        if (addr == IRQ_STATUS && !(value & ~IRQ_FLAG)) {
+            s->irq_status &= ~(uint32_t)value;
+            update_irq(s);
+            return MEMTX_OK;
+        }
+        if (addr == IRQ_ENABLE && !(value & ~IRQ_FLAG)) {
+            s->irq_enable = (uint32_t)value;
+            update_irq(s);
+            return MEMTX_OK;
+        }
+    }
+    return s->virtual_mode ? virtual_fault(s, addr, size, true, 0,
+                                           addr == CONTROL && (value == 1 || value == 2) ? INVALID : UNSUPPORTED) : MEMTX_ERROR;
 }
 static const MemoryRegionOps ops = {
     .read_with_attrs = io_read, .write_with_attrs = io_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
     .valid.min_access_size = 4, .valid.max_access_size = 4,
     .impl.min_access_size = 4, .impl.max_access_size = 4,
+};
+/* Deliver even unexpected widths to the virtual boundary callback rather
+ * than let the memory layer silently reject them before recording/stopping. */
+static const MemoryRegionOps virtual_ops = {
+    .read_with_attrs = io_read, .write_with_attrs = io_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 1, .valid.max_access_size = 8,
+    .valid.unaligned = true,
+    .impl.min_access_size = 1, .impl.max_access_size = 8,
+    .impl.unaligned = true,
 };
 
 static XNUDTNode *child(XNUDTNode *parent, const char *name)
@@ -395,17 +550,11 @@ static bool range_ok(XNUDTProp *r, uint64_t offset, uint64_t size, uint64_t expe
     }
     return count == 1;
 }
-bool apple_t8015_aes_caller_key_qtest_prepare(bool requested, XNUDTNode *root,
-                                             Error **errp)
+bool apple_t8015_aes_virtual_topology(XNUDTNode *root, Error **errp)
 {
     XNUDTNode *bus, *aes, *aic;
     XNUDTProp *reg, *ranges;
     uint32_t aid, eid;
-    if (!requested) return true;
-    if (!fixture_allowed()) {
-        error_setg(errp, "ASTERION_D22_AES_CALLER_KEY_QTEST_REQUIRED: QTest accelerator and frontend without block backend");
-        return false;
-    }
     bus = child(root, "arm-io"); aes = child(bus, "aes"); aic = child(bus, "aic");
     reg = aes ? arm_get_xnu_devicetree_prop(aes, "reg") : NULL;
     ranges = bus ? arm_get_xnu_devicetree_prop(bus, "ranges") : NULL;
@@ -436,14 +585,25 @@ bad:
     error_setg(errp, "ASTERION_D22_AES_CALLER_KEY_QTEST_LAYOUT_REJECTED: unexpected exact AES v2 topology");
     return false;
 }
-bool apple_t8015_aes_caller_key_qtest_create(bool requested, Object *owner,
-                                            MemoryRegion *ram, hwaddr base,
-                                            Error **errp)
+bool apple_t8015_aes_caller_key_qtest_prepare(bool requested, XNUDTNode *root,
+                                             Error **errp)
+{
+    if (!requested) return true;
+    if (!fixture_allowed()) {
+        error_setg(errp, "ASTERION_D22_AES_CALLER_KEY_QTEST_REQUIRED: QTest accelerator and frontend without block backend");
+        return false;
+    }
+    return apple_t8015_aes_virtual_topology(root, errp);
+}
+static bool create_fixture(bool requested, Object *owner, MemoryRegion *ram,
+                           hwaddr base, bool virtual_mode, DeviceState *aic,
+                           Error **errp)
 {
     AESCallerFixture *s;
     MemoryRegionSection section;
     if (!requested) return true;
-    if (!fixture_allowed() || !ram || !memory_region_is_ram(ram) ||
+    if (!(virtual_mode ? apple_t8015_aes_virtual_access_allowed() : fixture_allowed()) ||
+        (virtual_mode && !aic) || !ram || !memory_region_is_ram(ram) ||
         memory_region_is_ram_device(ram) || memory_region_is_protected(ram) ||
         memory_region_is_rom(ram) || !memory_region_size(ram) ||
         base >= (UINT64_C(1) << 36) ||
@@ -451,18 +611,42 @@ bool apple_t8015_aes_caller_key_qtest_create(bool requested, Object *owner,
         error_setg(errp, "ASTERION_D22_AES_CALLER_KEY_QTEST_CREATE_REJECTED: prerequisites");
         return false;
     }
-    section = memory_region_find(get_system_memory(), AES_BASE, AES_PAGE);
+    section = memory_region_find(get_system_memory(), AES_BASE,
+                                 virtual_mode ? AES_VIRTUAL_APERTURE : AES_PAGE);
     if (section.mr) {
         memory_region_unref(section.mr);
         error_setg(errp, "ASTERION_D22_AES_CALLER_KEY_QTEST_CREATE_REJECTED: overlap");
         return false;
     }
     s = g_new0(AESCallerFixture, 1);
+    s->virtual_mode = virtual_mode;
+    if (virtual_mode) {
+        /* Pinned AIC lacks canonical path: direct callbacks, as GPIO/USB. */
+        s->irq = qdev_get_gpio_in(aic, 302);
+    }
     s->ram = ram; s->ram_base = base; s->ram_size = memory_region_size(ram);
-    memory_region_init_io(&s->io, owner, &ops, s, "t8015.aes-caller-key-qtest", AES_PAGE);
+    memory_region_init_io(&s->io, owner, virtual_mode ? &virtual_ops : &ops, s,
+                          virtual_mode ? "t8015.aes-virtual-ordinary" : "t8015.aes-caller-key-qtest",
+                          virtual_mode ? AES_VIRTUAL_APERTURE : AES_PAGE);
     memory_region_add_subregion(get_system_memory(), AES_BASE, &s->io);
     fixture_reset(s);
     qemu_register_reset(fixture_reset, s);
-    fprintf(stderr, "ASTERION_D22_AES_CALLER_KEY_QTEST_MODE_ONLY: synthetic caller keys, not a guest crypto provider\n");
+    if (virtual_mode) {
+        fprintf(stderr, "ASTERION_D22_AES_VIRTUAL_MAIN_MODE_ONLY: ordinary caller-key operations, protected classes unavailable\n");
+    } else {
+        fprintf(stderr, "ASTERION_D22_AES_CALLER_KEY_QTEST_MODE_ONLY: synthetic caller keys, not a guest crypto provider\n");
+    }
     return true;
+}
+bool apple_t8015_aes_caller_key_qtest_create(bool requested, Object *owner,
+                                            MemoryRegion *ram, hwaddr base,
+                                            Error **errp)
+{
+    return create_fixture(requested, owner, ram, base, false, NULL, errp);
+}
+bool apple_t8015_aes_virtual_create(bool requested, Object *owner,
+                                   MemoryRegion *ram, hwaddr base,
+                                   DeviceState *aic, Error **errp)
+{
+    return create_fixture(requested, owner, ram, base, true, aic, errp);
 }

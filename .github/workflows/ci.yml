@@ -29,6 +29,12 @@ on:
         required: false
         default: false
 
+      aes_virtual_ordinary:
+        description: "Observe explicit stock ordinary AES virtual profile (no protected keys or authorization)"
+        type: boolean
+        required: false
+        default: false
+
 permissions:
   contents: read
   pull-requests: read
@@ -41,6 +47,7 @@ jobs:
       ans_discovery: ${{ steps.filter.outputs.ans_discovery }}
       usb_cold_discovery: ${{ steps.filter.outputs.usb_cold_discovery }}
       aes_cold_discovery: ${{ steps.filter.outputs.aes_cold_discovery }}
+      aes_virtual_ordinary: ${{ steps.filter.outputs.aes_virtual_ordinary }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -58,6 +65,9 @@ jobs:
               - 'ci/d22-storage-qtest.py'
               - 'ci/d22-usb-gadget-qtest.py'
               - 'ci/d22-aes-caller-key-qtest.py'
+              - 'ci/d22-aes-virtual-ordinary.py'
+              - 'ci/d22-aes-virtual-ordinary-qtest.py'
+              - 'tests/test_d22_aes_virtual_ordinary.py'
               - 'ci/d22-gpio-qtest.py'
               - 'tests/test-t8015-gpio-core.c'
               - 'tools/d22-raw-media-validate.py'
@@ -139,6 +149,14 @@ jobs:
               - 'ci/d22-aes-cold-discovery.py'
               - 'ci/d22-aes-cold-gates.py'
               - 'tests/test_d22_aes_cold_discovery.py'
+
+            aes_virtual_ordinary:
+              - 'patches/d22-qemu/apple-t8015-aes-virtual-policy.c'
+              - 'patches/d22-qemu/apple-t8015-aes-virtual-policy.h'
+              - 'patches/d22-qemu/install-aes-virtual-ordinary.py'
+              - 'ci/d22-aes-virtual-ordinary.py'
+              - 'ci/d22-aes-virtual-ordinary-qtest.py'
+              - 'tests/test_d22_aes_virtual_ordinary.py'
 
   check-windows:
     runs-on: windows-latest
@@ -593,6 +611,19 @@ jobs:
             grep -Fxq "ASTERION_D22_AES_CALLER_KEY_QTEST_$gate" "$logs/qtest.txt"
           done
 
+      - name: Verify virtual ordinary AES protocol and real completion IRQ (synthetic QTest)
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/d22-handoff/aes-virtual-ordinary-qtest"
+          mkdir -p "$logs"
+          python3 -B ci/d22-aes-virtual-ordinary-qtest.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" | tee "$logs/qtest.txt"
+          for gate in DEFAULT_DISABLED NO_FRONTEND_REJECTED BACKEND_REJECTED TCG_FRONTEND_REJECTED SYNTHETIC_TCG_REJECTED AES_CALLER_KEY_QTEST_CONFLICT AES_COLD_DISCOVERY_CONFLICT GPIO_QTEST_CONFLICT ANS_DISCOVERY_CONFLICT USB_COLD_DISCOVERY_CONFLICT USB_GADGET_QTEST_CONFLICT WAIT_CONFLICT LAYOUT_REJECTED DATA_COMPLETION IRQ_W1C TOKEN_ORDER NO_FALSE_COMPLETION QUIESCENT_STOP; do
+            grep -Fxq "ASTERION_D22_AES_VIRTUAL_ORDINARY_QTEST_$gate" "$logs/qtest.txt"
+          done
+          test "$(grep -c '^ASTERION_D22_AES_VIRTUAL_ORDINARY_QTEST_' "$logs/qtest.txt")" = 18
+
       - name: Verify synthetic T8015 AP GPIO digital pin and AIC routing QTest
         run: |
           set -euo pipefail
@@ -992,5 +1023,120 @@ jobs:
             ${{ runner.temp }}/aes-cold-gates.txt
             ${{ runner.temp }}/aes-cold-startup.json
             ${{ runner.temp }}/aes-cold-discovery.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  d22-aes-virtual-ordinary-observe:
+    name: Observe explicit stock ordinary AES virtual profile (not authorization)
+    needs: [detect-changes, d22-qemu-baseline, d22-firmware-assets, d22-handoff-smoke]
+    if: >-
+      always() &&
+      needs.detect-changes.result == 'success' &&
+      needs.d22-qemu-baseline.result == 'success' &&
+      needs.d22-firmware-assets.result == 'success' &&
+      needs.d22-handoff-smoke.result == 'success' &&
+      ((github.event_name == 'workflow_dispatch' &&
+        inputs.aes_virtual_ordinary && inputs.restore_product == 'iPhone10,3' &&
+        !inputs.ans_discovery && !inputs.usb_cold_discovery && !inputs.aes_cold_discovery) ||
+       (github.event_name == 'push' &&
+        needs.detect-changes.outputs.aes_virtual_ordinary == 'true' &&
+        needs.detect-changes.outputs.ans_discovery != 'true' &&
+        needs.detect-changes.outputs.usb_cold_discovery != 'true' &&
+        needs.detect-changes.outputs.aes_cold_discovery != 'true'))
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out Asterion
+        uses: actions/checkout@v4
+
+      - name: Download D22 QEMU build
+        uses: actions/download-artifact@v4
+        with:
+          name: asterion-d22-qemu-build
+          path: d22-artifact
+
+      - name: Download full-IPSW-verified metadata and decoded inputs
+        uses: actions/download-artifact@v4
+        with:
+          name: asterion-d22-firmware-assets
+          path: firmware-artifact
+
+      - name: Install QEMU runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfdt1 libaio1 liblzo2-2 libjpeg-turbo8
+          chmod +x d22-artifact/bin/qemu-system-aarch64
+
+      - name: Retrieve official restore components only (validated Range and digest)
+        run: |
+          set -euo pipefail
+          python3 tools/d22-restore-range.py \
+            --metadata "$GITHUB_WORKSPACE/firmware-artifact/buildmanifest-metadata.json" \
+            --output "$RUNNER_TEMP/aes-virtual-ordinary-restore-raw" \
+            --report "$RUNNER_TEMP/aes-virtual-ordinary-fetch.json"
+          python3 tools/d22-prepare-restore.py "$RUNNER_TEMP/aes-virtual-ordinary-restore-raw" \
+            --output "$RUNNER_TEMP/aes-virtual-ordinary-restore-prepared"
+
+      - name: Verify virtual ordinary AES classifier (compiled gates passed in handoff job)
+        run: |
+          set -euo pipefail
+          python3 -B tests/test_d22_aes_virtual_ordinary.py 2>&1 | tee "$RUNNER_TEMP/aes-virtual-ordinary-classifier.txt"
+          test -s "$RUNNER_TEMP/aes-virtual-ordinary-classifier.txt"
+
+      - name: Verify stock ordinary AES paused construction (no guest execution)
+        run: |
+          set -euo pipefail
+          python3 -B ci/d22-aes-virtual-ordinary.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
+            "$GITHUB_WORKSPACE/firmware-artifact/kernelcache.arm64" \
+            "$RUNNER_TEMP/aes-virtual-ordinary-restore-prepared" \
+            "$RUNNER_TEMP/aes-virtual-ordinary-startup.json" --metadata "$GITHUB_WORKSPACE/firmware-artifact/buildmanifest-metadata.json" --startup-only --seconds 10
+          test -s "$RUNNER_TEMP/aes-virtual-ordinary-startup.json"
+          python3 - "$RUNNER_TEMP/aes-virtual-ordinary-startup.json" <<'PY_STARTUP'
+          import json, sys
+          from pathlib import Path
+          r=json.loads(Path(sys.argv[1]).read_text())
+          assert r["diagnostic_mode"]=="startup-only-paused"
+          assert r["startup_only_verified"] is True and r["cpu_execution_requested"] is False
+          assert r["bounded_seconds"]==10 and r["process_status"]=={"exit_status":None,"timed_out":True}
+          assert r["marker_transcript"]==[
+              "ASTERION_D22_AES_VIRTUAL_MAIN_MODE_ONLY: ordinary caller-key operations, protected classes unavailable",
+              "ASTERION_D22_AES_VIRTUAL_STOCK_MODE_ONLY no_protected_keys=1 ordinary_crypto=1 max_boundary=1"]
+          assert r["protected_unavailable_read_observed"] is False and r["first_unsupported_access"] is None and r["stop_reason"] is None
+          assert not r["actual_guest_ordinary_crypto_verified"] and not r["protected_authorization_verified"] and not r["normal_ios_boot_verified"]
+          PY_STARTUP
+
+      - name: Observe one bounded genuine stock virtual ordinary AES profile
+        run: |
+          set -euo pipefail
+          python3 -B ci/d22-aes-virtual-ordinary.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
+            "$GITHUB_WORKSPACE/firmware-artifact/kernelcache.arm64" \
+            "$RUNNER_TEMP/aes-virtual-ordinary-restore-prepared" \
+            "$RUNNER_TEMP/aes-virtual-ordinary-observation.json" --metadata "$GITHUB_WORKSPACE/firmware-artifact/buildmanifest-metadata.json" --seconds 300
+          test -s "$RUNNER_TEMP/aes-virtual-ordinary-observation.json"
+          python3 - "$RUNNER_TEMP/aes-virtual-ordinary-startup.json" "$RUNNER_TEMP/aes-virtual-ordinary-observation.json" <<'PY_PAIR'
+          import json, sys
+          from pathlib import Path
+          startup,guest=(json.loads(Path(p).read_text()) for p in sys.argv[1:])
+          for k in ("qemu_sha256","stock_product","stock_board","input_sha256","metadata_sha256"):
+              assert startup[k]==guest[k], k
+          assert guest["diagnostic_mode"]=="guest-boundary"
+          assert guest["startup_only_verified"] is False and guest["cpu_execution_requested"] is True
+          assert guest["bounded_seconds"]==300
+          assert not guest["actual_guest_ordinary_crypto_verified"] and not guest["protected_authorization_verified"] and not guest["normal_ios_boot_verified"]
+          PY_PAIR
+
+      - name: Upload only virtual ordinary AES sanitized diagnostic metadata
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: asterion-d22-aes-virtual-ordinary
+          path: |
+            ${{ runner.temp }}/aes-virtual-ordinary-classifier.txt
+            ${{ runner.temp }}/aes-virtual-ordinary-startup.json
+            ${{ runner.temp }}/aes-virtual-ordinary-observation.json
           if-no-files-found: warn
           retention-days: 14

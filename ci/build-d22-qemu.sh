@@ -952,6 +952,10 @@ echo "Applied isolated ordinary AES caller-key QTest fixture (no guest security 
 python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-gpio-qtest.py" "$SOURCE_DIR"
 echo "Applied isolated T8015 AP GPIO QTest fixture (no stock GPIO service)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
+# Explicit opt-in virtual ordinary-only AES profile, never default.
+python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-aes-virtual-ordinary.py" "$SOURCE_DIR"
+echo "Applied virtual ordinary AES protocol and unavailable protected-key policy (no authorization claims)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 
