@@ -97,13 +97,9 @@ static void instance_init(Object *obj)
 {
     T8015GpioFixture *s = T8015_GPIO_FIXTURE(obj);
     SysBusDevice *bus = SYS_BUS_DEVICE(obj);
-    unsigned g;
     memory_region_init_io(&s->mmio, obj, &ops, s,
                           "t8015.ap-gpio-qtest", T8015_GPIO_APERTURE);
     sysbus_init_mmio(bus, &s->mmio);
-    for (g = 0; g < T8015_GPIO_GROUPS; ++g) {
-        sysbus_init_irq(bus, &s->irq[g]);
-    }
     qdev_init_gpio_in_named(DEVICE(obj), input_changed, "input", T8015_GPIO_PINS);
 }
 static void class_init(ObjectClass *klass, void *opaque)
@@ -290,8 +286,12 @@ bool apple_t8015_gpio_qtest_create(bool requested, Object *owner,
         object_unparent(OBJECT(dev));
         return false;
     }
+    /* The pinned D22 AIC is manually initialized and lacks a canonical
+     * QOM path. SysBus link resolution silently drops its child IRQs.
+     * Like the isolated storage/USB fixtures, retain the actual AIC input
+     * callback pointers instead; no new AIC parent/guest behavior. */
     for (g = 0; g < T8015_GPIO_GROUPS; ++g) {
-        sysbus_connect_irq(bus, g, qdev_get_gpio_in(aic, 50 + g));
+        T8015_GPIO_FIXTURE(dev)->irq[g] = qdev_get_gpio_in(aic, 50 + g);
     }
     sysbus_mmio_map(bus, 0, GPIO_BASE);
     reset_fixture(dev);
