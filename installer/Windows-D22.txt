@@ -58,6 +58,53 @@ can be stopped without shutting down all WSL distributions; run the stop
 command for this instance only. Any subsequent normal restore/system boot
 needs separate genuine firmware handoff, storage, CPU/SoC and display work.
 
+Optional installed-media metadata inventory (no guest or runtime install):
+After creating the matching iPhone X 16.5 instance, set $instancePath to
+its actual Windows instance folder. In the same PowerShell session as the
+$launcher variable above, run:
+
+    $instancePath = "$env:LOCALAPPDATA\Asterion\Instances\<actual-instance-id>"
+    $linuxInstance = wsl.exe -d Ubuntu-22.04 --exec wslpath -a -u "$instancePath"
+    wsl.exe -d Ubuntu-22.04 --exec python3 $launcher inventory $linuxInstance
+
+For a custom WSL distribution, replace Ubuntu-22.04 in all commands with
+its exact name. This optional command checks the matching runtime kit and
+the selected board, verifies the local IPSW size and SHA-256, and writes
+a fresh d22-installed-media-*.json in that instance's Logs folder. It opens
+only archive metadata, not installed OS/cryptex images; it neither starts
+QEMU nor changes the restore diagnostic's state. "metadata_inventory_only"
+or "incomplete_manifest_inventory" are inventory outcomes, not usable
+system/data/preboot APFS volumes, signed seals or authorized boot. No
+normal iOS home-screen capability is enabled. A missing/invalid archive
+or report is an error, not a successful diagnostic.
+
+Optional existing raw disk metadata validation (no attachment or guest):
+If you independently have an existing, authorized, regular raw image file
+and its expected complete SHA-256, the matching runtime kit includes a
+bounded read-only validator. It does not create or provision such an image.
+First verify the matching kit with the package-check command, then use the
+direct metadata script from PowerShell (set the variables to actual paths
+and an independently obtained expected SHA-256):
+
+    wsl.exe -d Ubuntu-22.04 --exec python3 $launcher package-check
+    $validator = wsl.exe -d Ubuntu-22.04 --exec wslpath -a -u "$env:ProgramFiles\Asterion\Runtime\d22\tools\d22-raw-media-validate.py"
+    $image = wsl.exe -d Ubuntu-22.04 --exec wslpath -a -u "C:\path\to\authorized-image.raw"
+    $report = wsl.exe -d Ubuntu-22.04 --exec wslpath -a -u "$env:LOCALAPPDATA\Asterion\raw-media-inventory.json"
+    $expected = '<independent expected SHA-256>'
+    wsl.exe -d Ubuntu-22.04 --exec python3 -I -B $validator $image --sha256 $expected --authorized-input --output $report
+
+The report path must be fresh; select another path if it exists. Do not
+select a physical device, WSL virtual machine disk in use, untrusted
+download or unauthorized image. The validator streams the whole image for
+its hash (may be slow for large files; max 512 GiB) and reads bounded
+partition/container metadata; specify --logical-sector-size 4096 only
+if the image's known logical-sector size is 4096 rather than 512.
+It distinguishes ZIP/UDIF archives, container-only APFS and raw GPT disks.
+A checked APFS volume role or shared group does not prove a complete
+installed-system image, filesystem integrity, cryptographic seal, cryptex
+installation or signed authorization. It never mounts, repairs, modifies
+or attaches media. No normal Boot iOS path is enabled.
+
 Future normal home-screen path (not implemented by this launcher):
 * Use a genuinely bootable installed system/data APFS layout and correct
   boot-policy/firmware handoff, not `rd=md0` on the restore ramdisk.

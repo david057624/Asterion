@@ -36,6 +36,7 @@ REQUIRED = {
     "bin/qemu-system-aarch64", "qemu/run-d22.sh", "qemu/d22-wsl-probe.py", "qemu/d22_bootfb_preview.py",
     "tools/d22-ipsw-extract.py", "tools/d22-img4-extract.py",
     "tools/d22-macho-inspect.py", "tools/d22-prepare-restore.py",
+    "tools/d22-installed-media-inventory.py", "tools/d22-raw-media-validate.py",
     "tools/d22-virtual-boot-context.py", "sources/qemu-corresponding-source.tar.gz",
     "sources/COPYING", "sources/rebuild/ci/build-d22-qemu.sh",
     "sources/rebuild/qemu/run-d22.sh", "LICENSE", "BUILD.txt",
@@ -264,6 +265,54 @@ def prepare(instance: Path, work: Path, root: Path, python: Path, virtual: bool,
     }
 
 
+def inspect_installed_media(instance: Path) -> Path:
+    """Explicit read-only IPSW inventory; never install runtime or launch QEMU."""
+    config = instance_config(instance)
+    check_host()
+    runtime_files(RUNTIME_ROOT)
+    ipsw = instance / "Firmware/firmware.ipsw"
+    require(ipsw.is_file() and not ipsw.is_symlink(), "Local instance IPSW is missing or unsafe")
+    logs = instance / "Logs"
+    logs.mkdir(exist_ok=True)
+    require(logs.is_dir() and not logs.is_symlink(), "Instance Logs directory is unsafe")
+    product = config["product_type"]
+    board = {"iPhone10,3": "d22ap", "iPhone10,6": "d221ap"}[product]
+    report = logs / ("d22-installed-media-" + uuid.uuid4().hex + ".json")
+    # Same verified stock helper as firmware CI, with the selected instance
+    # product. It verifies the whole local archive before reading only its
+    # metadata members. No Linux runtime cache, VENV, device or guest process.
+    print("Inspecting local official IPSW metadata only (6.2 GB SHA-256)…", flush=True)
+    with tempfile.TemporaryDirectory(prefix=".d22-inventory-", dir=logs) as scratch:
+        candidate = Path(scratch) / "inventory.json"
+        result = subprocess.run([
+            sys.executable, "-I", "-B",
+            str(RUNTIME_ROOT / "tools/d22-installed-media-inventory.py"),
+            str(ipsw), "--product", product, "--output", str(candidate)
+        ])
+        require(result.returncode == 0,
+                f"Installed-media metadata inventory failed (exit {result.returncode}); no report published")
+        require(candidate.is_file() and not candidate.is_symlink() and
+                0 < candidate.stat().st_size <= 256 * 1024,
+                "Missing, unsafe or oversized installed-media metadata report")
+        receipt = json.loads(candidate.read_text(encoding="utf-8"))
+        require(isinstance(receipt, dict) and receipt.get("build") == BUILD and
+                receipt.get("product") == product and receipt.get("device_class") == board and
+                receipt.get("ipsw_size") == IPSW_SIZE and receipt.get("ipsw_sha256") == IPSW_SHA256 and
+                receipt.get("whole_ipsw_sha256_verified") is True,
+                "Installed-media report does not match the selected official 20F66 IPSW and board")
+        require(receipt.get("inventory_status") in ("metadata_inventory_only", "incomplete_manifest_inventory") and
+                all(receipt.get(k) is False for k in (
+                    "installed_system_disk_verified", "data_volume_verified", "preboot_volume_verified",
+                    "cryptex_installation_verified", "signed_system_seal_verified",
+                    "authorized_boot_verified", "normal_ios_boot_verified")),
+                "Installed-media report has an invalid capability status")
+        # Fresh, atomic and separate from the actual diagnostic process state.
+        os.link(candidate, report)
+    print(f"Metadata only for {product} ({board}); installed iOS media, authorization and normal boot are NOT verified.")
+    print(f"Inventory report: {report}")
+    return report
+
+
 def run(instance: Path, *, virtual: bool, bootfb_preview: bool = False,
         boot_text_preview: bool = False) -> int:
     require(not (bootfb_preview and boot_text_preview), "Select only one preview mode")
@@ -386,7 +435,7 @@ def stop(instance: Path) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("run", "stop", "status", "check", "package-check"))
+    parser.add_argument("command", choices=("run", "stop", "status", "check", "package-check", "inventory"))
     parser.add_argument("instance", nargs="?", type=Path)
     parser.add_argument("--virtual-driver-probe", action="store_true",
                         help="Disposable unsigned virtual DT context; not signed boot or an installed iOS system")
@@ -397,8 +446,8 @@ def main() -> int:
                           help="Route XNU verbose text to the guest framebuffer. Serial milestone logs will be unavailable.")
     args = parser.parse_args()
     try:
-        require(args.command == "run" or not (args.boot_framebuffer_preview or args.boot_text_preview),
-                "Boot framebuffer preview is only a run mode")
+        require(args.command == "run" or not (args.boot_framebuffer_preview or args.boot_text_preview or args.virtual_driver_probe),
+                "Virtual driver and boot framebuffer preview flags are only run modes")
         if args.command == "package-check":
             runtime_files(RUNTIME_ROOT)
             print("D22 runtime package integrity verified (no host check or guest boot attempted)")
@@ -415,6 +464,9 @@ def main() -> int:
                        boot_text_preview=args.boot_text_preview)
         if args.command == "stop":
             return stop(instance)
+        if args.command == "inventory":
+            inspect_installed_media(instance)
+            return 0
         instance_config(instance)
         state = instance / "Logs/d22-status.json"
         print(state.read_text() if state.exists() else '{"stage":"not-run","verified_normal_ios":false}')

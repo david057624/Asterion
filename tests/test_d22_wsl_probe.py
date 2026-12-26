@@ -84,6 +84,8 @@ class RuntimeIntegrityTests(unittest.TestCase):
             dest = fixture_package(Path(tmp))
             entries, wheel = probe.runtime_files(dest)
             self.assertTrue(probe.REQUIRED.issubset(entries))
+            self.assertIn("tools/d22-installed-media-inventory.py", entries)
+            self.assertIn("tools/d22-raw-media-validate.py", entries)
             self.assertTrue(wheel.is_file())
             self.assertIn("sources/rebuild/patches/d22-qemu/model.c", entries)
             self.assertNotIn("firmware/kernelcache.arm64", entries)
@@ -92,9 +94,13 @@ class RuntimeIntegrityTests(unittest.TestCase):
     def test_tampered_file_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             dest = fixture_package(Path(tmp))
-            (dest / "tools/d22-img4-extract.py").write_text("modified")
-            with self.assertRaisesRegex(probe.ProbeError, "checksum mismatch"):
-                probe.runtime_files(dest)
+            for name in ("d22-img4-extract.py", "d22-installed-media-inventory.py", "d22-raw-media-validate.py"):
+                path = dest / "tools" / name
+                original = path.read_bytes()
+                path.write_text("modified")
+                with self.assertRaisesRegex(probe.ProbeError, "checksum mismatch"):
+                    probe.runtime_files(dest)
+                path.write_bytes(original)
 
     def test_invalid_manifest_traversal_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -144,6 +150,73 @@ class RuntimeIntegrityTests(unittest.TestCase):
             manifest.write_text(manifest.read_text().replace(old, probe.sha256(binary)))
             with self.assertRaisesRegex(probe.ProbeError, "not an x86_64"):
                 probe.runtime_files(dest)
+
+
+class InstalledMediaCommandTests(unittest.TestCase):
+    @staticmethod
+    def valid_report(product):
+        return {
+            "build": "20F66", "product": product,
+            "device_class": {"iPhone10,3":"d22ap","iPhone10,6":"d221ap"}[product],
+            "ipsw_size": probe.IPSW_SIZE, "ipsw_sha256": probe.IPSW_SHA256,
+            "whole_ipsw_sha256_verified": True,
+            "inventory_status": "metadata_inventory_only",
+            **{key: False for key in ("installed_system_disk_verified", "data_volume_verified",
+              "preboot_volume_verified", "cryptex_installation_verified", "signed_system_seal_verified",
+              "authorized_boot_verified", "normal_ios_boot_verified")},
+        }
+
+    def test_selected_board_metadata_no_boot_and_preserves_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = fixture_instance(Path(tmp))
+            state = instance / "Logs/d22-status.json"
+            write(state,b'{"stage":"restore-probe-running"}')
+            for product in ("iPhone10,3", "iPhone10,6"):
+                config = json.loads((instance / "instance.json").read_text())
+                config["product_type"] = product
+                write(instance / "instance.json",json.dumps(config).encode())
+                def tool(args):
+                    self.assertEqual(args[:4],[sys.executable,"-I","-B",str(probe.RUNTIME_ROOT / "tools/d22-installed-media-inventory.py")])
+                    self.assertEqual(args[4:8],[str(instance / "Firmware/firmware.ipsw"),"--product",product,"--output"])
+                    Path(args[-1]).write_text(json.dumps(self.valid_report(product)))
+                    return subprocess.CompletedProcess(args,0)
+                with mock.patch.object(probe,"check_host") as check, \
+                     mock.patch.object(probe,"runtime_files") as kit, \
+                     mock.patch.object(probe,"install_runtime", side_effect=AssertionError("runtime install forbidden")), \
+                     mock.patch.object(probe,"run_process", side_effect=AssertionError("guest launch forbidden")), \
+                     mock.patch.object(probe.subprocess,"run",side_effect=tool) as run:
+                    report=probe.inspect_installed_media(instance)
+                    check.assert_called_once();kit.assert_called_once();run.assert_called_once()
+                self.assertEqual(json.loads(report.read_text()),self.valid_report(product))
+                self.assertEqual(state.read_bytes(),b'{"stage":"restore-probe-running"}')
+            self.assertEqual(len(list((instance/"Logs").glob("d22-installed-media-*.json"))),2)
+
+    def test_wrong_board_invalid_capability_and_tool_failure_publish_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance=fixture_instance(Path(tmp))
+            for data,status in ((self.valid_report("iPhone10,6"),0),
+                                (dict(self.valid_report("iPhone10,3"),normal_ios_boot_verified=True),0),
+                                (self.valid_report("iPhone10,3"),1),
+                                (None,0)):
+                def tool(args):
+                    if data is not None: Path(args[-1]).write_text(json.dumps(data))
+                    return subprocess.CompletedProcess(args,status)
+                with mock.patch.object(probe,"check_host"),mock.patch.object(probe,"runtime_files"), \
+                     mock.patch.object(probe.subprocess,"run",side_effect=tool),self.assertRaises(probe.ProbeError):
+                    probe.inspect_installed_media(instance)
+                self.assertEqual(list((instance/"Logs").iterdir()),[])
+
+    def test_cli_inventory_only_and_run_flags_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance=fixture_instance(Path(tmp))
+            with mock.patch.object(probe,"inspect_installed_media") as inspect, \
+                 mock.patch.object(probe.sys,"argv",["probe","inventory",str(instance)]):
+                self.assertEqual(probe.main(),0)
+                inspect.assert_called_once_with(instance.resolve())
+            with mock.patch.object(probe,"inspect_installed_media") as inspect, \
+                 mock.patch.object(probe.sys,"argv",["probe","inventory",str(instance),"--virtual-driver-probe"]):
+                self.assertEqual(probe.main(),2)
+                inspect.assert_not_called()
 
 
 class RestoreBoardTests(unittest.TestCase):

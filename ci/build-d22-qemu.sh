@@ -944,6 +944,10 @@ echo "Applied optional exact-stock PID1 wait-origin diagnostic (default off)." |
 python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-aes-cold-discovery.py" "$SOURCE_DIR"
 echo "Applied optional AES first-access observer (default hidden; no keys, DMA or hardware)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
 
+# Synthetic QTest-only caller-key protocol/crypto fixture; never guest-visible.
+python3 "$GITHUB_WORKSPACE/patches/d22-qemu/install-aes-caller-key-qtest.py" "$SOURCE_DIR"
+echo "Applied isolated ordinary AES caller-key QTest fixture (no guest security state)." | tee -a "$LOG_DIR/local-build-adjustments.txt"
+
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 

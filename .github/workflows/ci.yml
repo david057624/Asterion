@@ -57,6 +57,9 @@ jobs:
               - 'ci/d22-bootfb-preview-smoke.py'
               - 'ci/d22-storage-qtest.py'
               - 'ci/d22-usb-gadget-qtest.py'
+              - 'ci/d22-aes-caller-key-qtest.py'
+              - 'tools/d22-raw-media-validate.py'
+              - 'tests/test_d22_raw_media_validate.py'
               - 'ci/d22-storage-dt-check.py'
               - 'ci/d22-usb-cold-discovery.py'
               - 'ci/d22-usb-cold-gates.py'
@@ -199,6 +202,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_d22_wsl_probe.py' -v
           python3 -m unittest discover -s tests -p 'test_d22_bootfb_preview.py' -v
           python3 -m unittest discover -s tests -p 'test_d22_restore_ci.py' -v
+          python3 -m unittest discover -s tests -p 'test_d22_raw_media_validate.py' -v
 
       - name: Build pinned D22 QEMU and verify machine registration
         run: bash ci/build-d22-qemu.sh
@@ -574,6 +578,18 @@ jobs:
             "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
             "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" | tee "$logs/qtest.txt"
           grep -Fxq ASTERION_D22_USB_GADGET_QTEST_SYNTHETIC_TRANSPORT_OK "$logs/qtest.txt"
+
+      - name: Verify synthetic caller-key AES QTest (no guest or hardware keys)
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/d22-handoff/aes-caller-key-qtest"
+          mkdir -p "$logs"
+          python3 -B ci/d22-aes-caller-key-qtest.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" | tee "$logs/qtest.txt"
+          for gate in DEFAULT_DISABLED ISOLATION LAYOUT_REJECTED NIST_KNOWN_ANSWERS REJECTED_UNSUPPORTED_INVALID_DMA PARTIAL_STICKY_ONE_SHOT_IV; do
+            grep -Fxq "ASTERION_D22_AES_CALLER_KEY_QTEST_$gate" "$logs/qtest.txt"
+          done
 
       - name: Verify exact-stock PID1 wait diagnostic isolation (no guest execution)
         run: |

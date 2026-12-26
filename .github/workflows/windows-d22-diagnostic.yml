@@ -15,6 +15,10 @@ on:
       - 'qemu/d22_bootfb_preview.py'
       - 'src/d22_runtime.rs'
       - 'tools/d22-ipsw-extract.py'
+      - 'tools/d22-installed-media-inventory.py'
+      - 'tests/test_d22_installed_media_inventory.py'
+      - 'tools/d22-raw-media-validate.py'
+      - 'tests/test_d22_raw_media_validate.py'
       - 'tools/d22-virtual-boot-context.py'
       - 'ci/package-d22-wsl.py'
       - 'ci/d22-wsl-requirements.txt'
@@ -42,6 +46,8 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -p 'test_d22_wsl_probe.py' -v
           python3 -m unittest discover -s tests -p 'test_d22_bootfb_preview.py' -v
+          python3 -m unittest discover -s tests -p 'test_d22_installed_media_inventory.py' -v
+          python3 -m unittest discover -s tests -p 'test_d22_raw_media_validate.py' -v
       - name: Build same fork and preserve corresponding source
         env:
           ASTERION_PACKAGE_QEMU_SOURCE: "1"

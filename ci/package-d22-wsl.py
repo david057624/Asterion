@@ -21,7 +21,8 @@ FILES = (
     "qemu/run-d22.sh", "qemu/d22-wsl-probe.py", "qemu/d22_bootfb_preview.py",
     "tools/d22-ipsw-extract.py", "tools/d22-img4-extract.py",
     "tools/d22-macho-inspect.py", "tools/d22-prepare-restore.py",
-    "tools/d22-virtual-boot-context.py",
+    "tools/d22-virtual-boot-context.py", "tools/d22-installed-media-inventory.py",
+    "tools/d22-raw-media-validate.py",
 )
 
 
