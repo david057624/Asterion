@@ -1,5 +1,7 @@
 # D22 boot integration
 
+For the latest verified milestones and the current AppleImage4/AES provider blocker, see the [current D22 checkpoint](d22-current-status.md). The earlier hardware progression below is historical.
+
 ## Backend
 
 Asterion's boot target is the iPhone X D22/D221 (Apple T8015/A11) QEMU machine. The former generic ARM64 guest integration has been removed and is not a supported or fallback boot path.

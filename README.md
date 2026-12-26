@@ -25,7 +25,7 @@ Asterion creates no instance folders during initial application setup. A folder 
     <instance-id>\
       instance.json                 device, firmware and boot metadata
       Firmware\firmware.ipsw        instance firmware
-      System\                       generated APFS images and identity loader
+      System\                       reserved for future provisioned system images
       Logs\                         D22 QEMU logs
       Tools\                        reserved for compatible tools
 ```
@@ -40,17 +40,19 @@ Downloading and inspecting an IPSW does not mean Asterion can boot it. Unsupport
 
 ## Current boot status
 
-Asterion is developing a native D22/T8015 QEMU machine for the iPhone X. The previous generic ARM64 guest path has been removed; it was not an iPhone emulator and is not part of the project.
+**Asterion has verified genuine iOS 16.5 (20F66) restore-kernel execution, APFS restore-ramdisk mounting and early Ignition PID 1. It has not verified installed iOS, a working restore daemon, signed boot or the SpringBoard home screen.**
 
-The current D22 work includes a reproducible QEMU build, a partial T8015 device model, Apple device-tree extraction and inspection, and a synthetic XNU Mach-O loader handoff test. These are development milestones only: **Asterion has not yet verified an installed iOS userspace or home-screen boot**.
+The current iPhone X target is D22AP / iPhone10,3 (Apple A11/T8015), with a partial six-core QEMU machine rather than a generic ARM guest. Hardware and synthetic regression tests exercise CPU startup, AIC v1 interrupts, timer/IPI behavior, and other modeled peripherals. These tests are not a normal iOS boot.
 
-The direct-kernel loader requires suitable decrypted firmware inputs. An IPSW download or extracting an IM4P payload does not decrypt firmware. Genuine XNU has executed in development tests. Continue resolving hardware-driver blockers, establish real restore and installed system/data volume boot, then implement and verify guest display scanout and input. Passing host/launcher/kernel tests is not a home-screen boot. The opt-in guest-RAM boot framebuffer has a synthetic guest-pixel/ADT regression; it defaults off and does not implement CLCD/DCP or normal iOS output. The Windows diagnostic launcher defaults to serial-only; a separate explicit boot framebuffer preview can show exact QEMU guest RAM screenshots through private Unix QMP with no network listener or input. Black stays black; this is not a native display or SpringBoard.
+- [CI #366](https://github.com/david057624/Asterion/actions/runs/51872490473) independently observed the real restore kernel select `md0`, mount the APFS restore volume and reach early Ignition without an observed panic in its bounded run.
+- A separate exact-stock local diagnostic of the [CI #364](https://github.com/david057624/Asterion/actions/runs/51868034388) build confirmed PID 1's kernel exec metadata matches stock `/sbin/launchd`, but its one active thread was waiting in AppleImage4's ignition gate, with no direct children at the sampled time. This is not proof the launchd userland startup sequence or restore service completed.
+- AppleImage4's legitimate initialization depends on an AES accelerator provider. The [CI #366](https://github.com/david057624/Asterion/actions/runs/51872490473) opt-in cold AES diagnostic reached the stock driver's actual first 32-bit read of the AES security-state aperture and deliberately stopped with an unsupported access. It supplies no AES register values, hardware keys, crypto, signature or authorization. A correct implementation still needs the documented security-state and hardware/provider contract; ordinary AES alone is not a demonstrated solution to this gate.
 
-## Experimental iPhone X hardware emulation
-Asterion also has an experimental, isolated D22 QEMU build path and a preliminary AIC v2 controller patch. The patch maps both AIC register windows from the iPhone X tree, but remains single-CPU and is not yet validated against XNU or physical hardware. It is an engineering milestone, not a working iPhone emulator or jailbreak implementation.
+The direct-kernel development handoff is not an authenticated BootROM/iBoot chain. IPSW extraction and digest checks are not decryption, device personalization, signature verification or system-volume installation. In particular, neither a virtual test nonce nor ordinary software AES supplies Apple-authorized device identity. Never commit physical hardware keys, signing tickets or other device-specific secrets to the repository or public diagnostic artifacts.
 
+For Windows bring-up, use the matching diagnostic installer and the ordinary serial probe, or explicitly select **Run virtual probe + XNU boot text** to see actual guest-rendered XNU boot text. This is an opt-in guest-RAM framebuffer preview, not native CLCD/DCP or SpringBoard, and it does not forward input.
 
-A separate A11 hardware-emulation effort is planned for the iPhone X / iOS 16.5 target. It requires a dedicated QEMU machine and verified boot, platform-device and USB/DFU models; the current generic `virt` guest cannot run physical-device jailbreaks. See [the A11 hardware-emulation plan](docs/a11-hardware-emulation.md) for scope, milestones and acceptance criteria. This is research work, not a claim that checkm8 or palera1n already works in Asterion.
+See [the current D22 checkpoint and remaining prerequisites](docs/d22-current-status.md) and [the A11 hardware-emulation plan](docs/a11-hardware-emulation.md). The normal installed system/data volumes, full display/input pipeline, and legitimate hardware/security provider remain unverified. Physical-device tools such as jailbreaks and DFU are not implemented or certified by these diagnostics.
 
 ## A11 device-tree inspection (developer tool)
 

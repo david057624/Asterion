@@ -99,6 +99,8 @@ jobs:
               - 'installer/**'
               - '.github/workflows/windows-d22-diagnostic.yml'
               - 'tools/d22-ipsw-extract.py'
+              - 'tools/d22-installed-media-inventory.py'
+              - 'tests/test_d22_installed_media_inventory.py'
               - 'tools/d22-img4-extract.py'
               - 'tools/d22-macho-inspect.py'
               - 'tests/test_d22_macho_inspect.py'
@@ -262,6 +264,57 @@ jobs:
           cp "$RUNNER_TEMP/d22-restore-inputs/restore-inputs.json" \
             "$RUNNER_TEMP/d22-firmware/restore-inputs.json"
 
+      - name: Inventory installed-OS restore archive metadata (not installed media)
+        id: installed_media_inventory
+        continue-on-error: true
+        env:
+          RESTORE_PRODUCT: ${{ inputs.restore_product || 'iPhone10,3' }}
+        run: |
+          set -euo pipefail
+          python3 -B tests/test_d22_installed_media_inventory.py
+          # Same already downloaded and full-hash-verified IPSW; no extra
+          # download or opening of any OS/cryptex image payload as a member.
+          python3 -B tools/d22-installed-media-inventory.py "$RUNNER_TEMP/d22-16.5.ipsw" \
+            --product "$RESTORE_PRODUCT" \
+            --output "$RUNNER_TEMP/d22-firmware/installed-media-inventory.json"
+          test -s "$RUNNER_TEMP/d22-firmware/installed-media-inventory.json"
+
+      - name: Summarize optional installed-media inventory outcome
+        if: always()
+        continue-on-error: true
+        env:
+          INVENTORY_OUTCOME: ${{ steps.installed_media_inventory.outcome }}
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/d22-firmware/installed-media-inventory.json"
+          if [[ "$INVENTORY_OUTCOME" != "success" ]]; then
+            # Do not publish stale/partial metadata if an optional step fails.
+            rm -f -- "$report"
+            printf '## Installed-media metadata inventory\nOutcome: %s; no verified inventory report. Normal restore inputs unchanged.\n' "$INVENTORY_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          else
+            if ! python3 - "$report" <<'PY_INVENTORY'
+          import json, os, sys
+          from pathlib import Path
+          r=json.loads(Path(sys.argv[1]).read_text())
+          assert r["whole_ipsw_sha256_verified"] is True
+          assert not any(r[k] for k in (
+              "installed_system_disk_verified","data_volume_verified","preboot_volume_verified",
+              "cryptex_installation_verified","signed_system_seal_verified",
+              "authorized_boot_verified","normal_ios_boot_verified"))
+          assert r["inventory_status"] in ("metadata_inventory_only","incomplete_manifest_inventory")
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as summary:
+              summary.write("## Installed-media metadata inventory\n")
+              summary.write(f"- Outcome: {r['inventory_status']} for {r['product']} ({r['device_class']}).\n")
+              summary.write(f"- Declared selected OS/cryptex roles: {len(r['selected_declared_installed_os_components'])}.\n")
+              summary.write(f"- Missing reference roles: {len(r['missing_inventory_reference_roles'])}; roles without archive members: {len(r['roles_without_archive_member'])}.\n")
+              summary.write("- Installed disk, APFS volumes, signed system seal and authorized or normal iOS boot are not verified.\n")
+          PY_INVENTORY
+            then
+              rm -f -- "$report"
+              printf '## Installed-media metadata inventory\nOutcome: report validation failed; no report published. Normal restore inputs unchanged.\n' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
       - name: Upload decoded D22 firmware assets
         uses: actions/upload-artifact@v4
         with:
@@ -273,6 +326,7 @@ jobs:
             ${{ runner.temp }}/d22-firmware/kernelcache-arm64-inspection.json
             ${{ runner.temp }}/d22-firmware/buildmanifest-metadata.json
             ${{ runner.temp }}/d22-firmware/restore-inputs.json
+            ${{ runner.temp }}/d22-firmware/installed-media-inventory.json
           if-no-files-found: error
           retention-days: 14
 
