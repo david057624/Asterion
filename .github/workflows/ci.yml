@@ -811,6 +811,14 @@ jobs:
             "$RUNNER_TEMP/d22-restore-prepared" \
             "$RUNNER_TEMP/d22-ans-discovery.json" --seconds 180
 
+      - name: Read back the verified 20F66 APFS ramdisk through synthetic NVMe (QTest only)
+        timeout-minutes: 3
+        run: |
+          python3 -B ci/d22-storage-qtest.py \
+            "$GITHUB_WORKSPACE/d22-artifact/bin/qemu-system-aarch64" \
+            "$GITHUB_WORKSPACE/firmware-artifact/device-tree.d22ap.bin" \
+            --restore-ramdisk "$RUNNER_TEMP/d22-restore-prepared/restore-ramdisk.raw"
+
       - name: Summarize genuine restore evidence (not normal iOS boot)
         if: always()
         run: |

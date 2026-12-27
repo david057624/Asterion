@@ -27,6 +27,7 @@
 #define SC_NS 0x0bu
 #define SC_QUEUE 0x101u /* invalid I/O queue identifier (command specific) */
 #define SC_QSIZE 0x102u
+#define SC_QUEUE_DELETE 0x10cu
 #define SC_LBA 0x80u
 #define SC_WRITE_PROTECT 0x20u
 
@@ -225,19 +226,69 @@ static bool enable_controller(struct T8015Storage *s, uint32_t cc)
     return true;
 }
 
-/* The longest transfer needs 33 pages when the first PRP is unaligned.
- * Preflight every segment and the PRP list before any disk-side effect.
- * This draft rejects PRP chaining/SGL and requires every segment to be
- * contained in one SART allow entry plus explicit guest RAM. */
+/* At most 32 more data pages after an unaligned first PRP. Even if
+ * PRP2 points to the last slot in its page, one continuation suffices. */
+#define MAX_LIST_ENTRIES (T8015_STORAGE_MAX_XFER / 4096u)
+#define MAX_SEGMENTS (1u + MAX_LIST_ENTRIES)
 struct Segment { uint64_t addr; size_t len; };
+
+/* NVMe 1.3c 4.3. Only the initial list may start at a nonzero offset.
+ * Snapshot exactly the used slots, including any link, in one checked
+ * DMA per list. Keep both spans for the payload overlap checks below. */
+static bool prp_list(struct T8015Storage *s, uint64_t addr, size_t rem,
+                     struct Segment *seg, unsigned *n,
+                     struct Segment lists[2], unsigned *list_count)
+{
+    const size_t page = (size_t)1 << s->page_shift;
+    const uint64_t mask = page - 1u;
+    uint8_t raw[MAX_LIST_ENTRIES * 8u];
+
+    while (rem) {
+        size_t needed = (rem + page - 1u) / page;
+        size_t slots = (page - (size_t)(addr & mask)) / 8u;
+        bool chained = needed > slots;
+        size_t used = chained ? slots : needed;
+        size_t len = used * 8u;
+        size_t i;
+
+        if (!addr || (addr & 7u) || *list_count >= 2u ||
+            (*list_count && addr == (lists[0].addr & ~mask)) ||
+            !used || len > sizeof(raw) || !avoids_queues(s, addr, len) ||
+            !dma_read(s, addr, raw, len)) {
+            return false;
+        }
+        lists[(*list_count)++] = (struct Segment){addr, len};
+        for (i = 0; i < used; ++i) {
+            uint64_t entry = get64(raw + 8u * i);
+            size_t piece = rem < page ? rem : page;
+            if (!entry || (entry & mask)) {
+                return false;
+            }
+            if (chained && i == used - 1u) {
+                addr = entry;
+                break;
+            }
+            if (*n >= MAX_SEGMENTS) {
+                return false;
+            }
+            seg[(*n)++] = (struct Segment){entry, piece};
+            rem -= piece;
+        }
+    }
+    return true;
+}
+
+/* Preflight every descriptor and payload before any disk-side effect.
+ * Each span requires one SART allow entry and explicit guest RAM. */
 static bool prp_segments(struct T8015Storage *s, const uint8_t *cmd, size_t bytes,
-                         bool write_guest, struct Segment seg[33], unsigned *count)
+                         bool write_guest, struct Segment seg[MAX_SEGMENTS],
+                         unsigned *count)
 {
     uint64_t page = UINT64_C(1) << s->page_shift;
     uint64_t prp = get64(cmd + 24), second = get64(cmd + 32);
     size_t first, rem;
-    unsigned n = 0, index = 0, i;
-    uint64_t list = 0;
+    unsigned n = 0, list_count = 0, i;
+    struct Segment lists[2];
     *count = 0;
     if (!bytes || bytes > T8015_STORAGE_MAX_XFER || !prp ||
         (cmd[1] & 0xc0u) || (prp & 3u)) {
@@ -249,42 +300,26 @@ static bool prp_segments(struct T8015Storage *s, const uint8_t *cmd, size_t byte
     }
     seg[n++] = (struct Segment){prp, first};
     rem = bytes - first;
-    if (rem) {
+    if (rem > page) {
+        if (!prp_list(s, second, rem, seg, &n, lists, &list_count)) {
+            return false;
+        }
+    } else if (rem) {
         if (!second || (second & (page - 1u))) {
             return false;
         }
-        if (rem <= page) {
-            seg[n++] = (struct Segment){second, rem};
-            rem = 0;
-        } else {
-            list = second;
-            /* This bounded milestone fits within a single PRP list page. */
-            size_t entries = (rem + (size_t)page - 1u) / (size_t)page;
-            if (!avoids_queues(s, list, entries * 8u) ||
-                !t8015_storage_sart_allows(s, list, entries * 8u, false)) {
-                return false;
-            }
-            while (rem) {
-                uint8_t raw[8];
-                size_t piece = rem < page ? rem : (size_t)page;
-                if (n >= 33u || !dma_read(s, list + index * 8u, raw, sizeof(raw))) {
-                    return false;
-                }
-                prp = get64(raw);
-                if (!prp || (prp & (page - 1u))) {
-                    return false;
-                }
-                seg[n++] = (struct Segment){prp, piece};
-                ++index; rem -= piece;
-            }
-        }
+        seg[n++] = (struct Segment){second, rem};
     }
     for (i = 0; i < n; ++i) {
         unsigned j;
         if (!avoids_queues(s, seg[i].addr, seg[i].len) ||
-            !t8015_storage_sart_allows(s, seg[i].addr, seg[i].len, write_guest) ||
-            (list && intersects(seg[i].addr, seg[i].len, list, index * 8u))) {
+            !t8015_storage_sart_allows(s, seg[i].addr, seg[i].len, write_guest)) {
             return false;
+        }
+        for (j = 0; j < list_count; ++j) {
+            if (intersects(seg[i].addr, seg[i].len, lists[j].addr, lists[j].len)) {
+                return false;
+            }
         }
         for (j = 0; j < i; ++j) {
             if (intersects(seg[i].addr, seg[i].len, seg[j].addr, seg[j].len)) {
@@ -314,7 +349,7 @@ static bool transfer_prps(struct T8015Storage *s, const struct Segment *seg,
 
 static unsigned identify(struct T8015Storage *s, const uint8_t *cmd)
 {
-    struct Segment seg[33];
+    struct Segment seg[MAX_SEGMENTS];
     unsigned count, cns = get32(cmd + 40) & 0xffu;
     uint32_t nsid = get32(cmd + 4);
     uint8_t *id = s->transfer;
@@ -385,13 +420,14 @@ static unsigned run_admin(struct T8015Storage *s, const uint8_t *cmd,
         q->sq_addr = addr; q->sq_size = size;
         return SC_OK;
     case 0x00: /* Delete I/O Submission Queue */
-        if (id != 1u || !q->sq_size || q->sq_head != q->sq_tail)
-            return SC_QUEUE;
+        if (id != 1u || !q->sq_size) return SC_QUEUE;
+        /* Synchronous transport: any unconsumed SQEs are implicitly
+         * aborted (NVMe 1.3c 5.6). Already posted CQEs remain visible. */
         q->sq_size = q->sq_head = q->sq_tail = 0; q->sq_addr = 0;
         return SC_OK;
     case 0x04: /* Delete I/O Completion Queue */
-        if (id != 1u || q->sq_size || !q->cq_size || q->cq_pending)
-            return SC_QUEUE;
+        if (id != 1u || !q->cq_size) return SC_QUEUE;
+        if (q->sq_size) return SC_QUEUE_DELETE;
         memset(q, 0, sizeof(*q));
         return SC_OK;
     case 0x09: /* Set Features */
@@ -409,7 +445,7 @@ static unsigned run_io(struct T8015Storage *s, const uint8_t *cmd)
     uint64_t lba = get64(cmd + 40), nlb = (cdw12 & 0xffffu) + 1u;
     uint64_t sectors = s->bytes >> s->lba_shift;
     uint64_t len = nlb << s->lba_shift, off;
-    struct Segment seg[33];
+    struct Segment seg[MAX_SEGMENTS];
     unsigned count;
     bool is_write = cmd[0] == 1u;
     if (cmd[1] & 0xc3u) return SC_FIELD;
@@ -480,12 +516,16 @@ static bool doorbell(struct T8015Storage *s, unsigned id, bool completion,
     struct T8015StorageQueue *q = &s->q[id];
     unsigned delta, pending;
     if ((s->csts & (NVME_READY | NVME_FATAL)) != NVME_READY ||
-        !q->sq_size || !q->cq_size ||
+        !q->cq_size || (!completion && !q->sq_size) ||
         index >= (completion ? q->cq_size : q->sq_size)) return false;
     if (completion) {
         delta = (index + q->cq_size - q->cq_head) % q->cq_size;
         if (delta > q->cq_pending) return false;
         q->cq_head = index; q->cq_pending -= delta;
+        if (!q->sq_size) {
+            refresh_irq(s);
+            return true;
+        }
     } else {
         pending = (q->sq_tail + q->sq_size - q->sq_head) % q->sq_size;
         delta = (index + q->sq_size - q->sq_tail) % q->sq_size;

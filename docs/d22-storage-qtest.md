@@ -5,7 +5,7 @@ transport implementation. Its only board integration is a named QTest
 backend (`asterion-storage-fixture`) with QEMU's dummy-CPU accelerator.
 Without that backend it changes no guest-visible hardware. With the
 backend but TCG (including a QTest frontend), initialization fails
-before the kernel loader. It snapshots the real D221 ADT layout before
+before the kernel loader. It snapshots the selected D22 or D221 ADT layout before
 the existing loader hides unimplemented device compatibility strings
 and maps the limited diagnostic register windows after board wiring.
 It leaves that normal guest device-tree filtering untouched.
@@ -20,8 +20,8 @@ python3 ci/d22-storage-dt-check.py /path/to/decoded-d221-device-tree.bin
 python3 ci/d22-storage-qtest.py /path/to/qemu-system-aarch64 /path/to/decoded-d221-device-tree.bin
 ```
 
-Tests use a synthetic kernel and disposable file, not iOS or a physical
-drive. Core tests cover bounded SART authorization, completion queue
+These tests use a synthetic kernel and a disposable file.
+Core tests cover bounded SART authorization, completion queue
 semantics, denied DMA, real sector persistence and errors. Adapter CI
 requires default-disabled, TCG rejection, wrong-DT rejection and actual
 file/guest-memory round-trip including IRQ270 level/mask transitions.
@@ -33,6 +33,51 @@ activation, or home screen is provided. Normal-guest integration needs
 measured IOP startup, valid DMA/IRQ, asynchronous block requests and
 device reset/migration lifecycle. Existing restore ramdisk PID1 is a
 separate result, not normal installed iOS.
+
+## NVMe transfer and queue rules
+
+[NVMe 1.3c](https://www.nvmexpress.org/wp-content/uploads/NVM-Express-1_3c-2018.05.24-Ratified.pdf)
+§4.3 permits a Qword-aligned initial PRP list within a page. The
+[Linux Apple NVMe host driver](https://github.com/torvalds/linux/blob/master/drivers/nvme/host/apple.c)
+uses a 256-byte pool for lists of up to 32 entries and includes T8015
+ANS2. This establishes a useful test layout without assuming which
+allocation policy the stock iOS driver uses.
+
+Direct PRP2 data, subsequent data pages and continuation pointers must
+remain aligned to the controller page size. If the remaining entries
+cannot fit, the last slot links to the next list. The 128 KiB transfer
+limit bounds this to two list spans and 33 data segments. The model checks
+both lists and all payload ranges against board RAM, SART, queue regions
+and each other before touching the disk. SGLs remain unsupported.
+
+Under §§5.5–5.6 the host deletes the submission queue first. Unprocessed
+entries blocked by a full completion queue are implicitly aborted.
+Posted completions remain available until acknowledged or the host deletes
+the completion queue. IRQ 270 reflects both admin and I/O completions.
+
+## Read-only restore media regression
+
+After the independent serial boot observation, CI reuses the same prepared
+20F66 APFS ramdisk. To run the storage check alone with those inputs, use
+
+```sh
+python3 -B ci/d22-storage-qtest.py /path/to/qemu-system-aarch64 \
+  /path/to/decoded-device-tree.bin \
+  --restore-ramdisk /path/to/verified/restore-ramdisk.raw
+```
+
+The runner pins the size and SHA-256 from the
+[verified 20F66 extraction](https://github.com/david057624/Asterion/actions/runs/51979288579/job/160711875774)
+and attaches only a temporary read-only copy to the dummy-CPU backend.
+It issues 816 reads of 128 KiB, alternates offset and chained PRP lists,
+checks guard bytes, phase, interrupt levels, queue teardown and namespace
+geometry, and compares the reassembled 106,954,752 bytes against the
+pinned digest. QTest payload logging is disabled. No firmware is uploaded
+by this check.
+
+This verifies transport of a restore image. XNU still selects its independent
+`md0` ramdisk. The test executes no guest driver and establishes no ANS
+firmware startup, APFS mount, installed storage or boot authorization.
 
 ## Future explicitly authorized disk input
 

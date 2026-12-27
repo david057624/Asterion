@@ -384,6 +384,159 @@ static void test_nvme_roundtrip(void)
     puts("T8015_STORAGE_NVME_FILE_SECTOR_ROUNDTRIP_TESTED");
     puts("T8015_STORAGE_PRP_SART_BOUNDS_PHASE_IRQ_FAILURES_TESTED");
 }
+static void test_prp_lists(void)
+{
+    static struct Fixture f;
+    uint8_t cmd[64], expected[2 * PAGE];
+    /* A 256-byte pool allocation, and two entries exactly at page end. */
+    const uint64_t pool = PRPLIST + 0x100;
+    const uint64_t end = PRPLIST + PAGE - 16;
+    const uint64_t next = PRPLIST + 3 * PAGE;
+    setup(&f,false);
+    start_nvme(&f);
+    create_io(&f);
+    fill_pattern(expected, sizeof(expected), 19);
+    memcpy(ram_at(&f.h,TX1+2048,2048),expected,2048);
+    memcpy(ram_at(&f.h,TX2,PAGE),expected+2048,PAGE);
+    memcpy(ram_at(&f.h,TX3,2048),expected+6144,2048);
+    put64(ram_at(&f.h,pool,8),TX2);
+    put64(ram_at(&f.h,pool+8,8),TX3);
+    rw_cmd(cmd,1,80,5,2,TX1+2048,pool);
+    assert(command(&f,1,cmd)==0 && f.h.write_calls==1);
+    put64(ram_at(&f.h,end,8),TX3);
+    put64(ram_at(&f.h,end+8,8),TX2);
+    rw_cmd(cmd,2,81,5,2,RX1+2048,end);
+    assert(command(&f,1,cmd)==0);
+    assert(!memcmp(ram_at(&f.h,RX1+2048,2048),expected,2048));
+    assert(!memcmp(ram_at(&f.h,TX3,PAGE),expected+2048,PAGE));
+    assert(!memcmp(ram_at(&f.h,TX2,2048),expected+6144,2048));
+
+    /* A lone slot at the end holds only the link. The next list page
+     * is non-contiguous. The unaligned first segment has four bytes. */
+    put64(ram_at(&f.h,end+8,8),next);
+    put64(ram_at(&f.h,next,8),TX2);
+    put64(ram_at(&f.h,next+8,8),TX3);
+    rw_cmd(cmd,2,82,5,2,RX1+PAGE-4,end+8);
+    assert(command(&f,1,cmd)==0);
+    assert(!memcmp(ram_at(&f.h,RX1+PAGE-4,4),expected,4));
+    assert(!memcmp(ram_at(&f.h,TX2,PAGE),expected+4,PAGE));
+    assert(!memcmp(ram_at(&f.h,TX3,PAGE-4),expected+PAGE+4,PAGE-4));
+
+    /* A full 128 KiB transfer spans 33 segments. The first list contains
+     * one data pointer followed by the link. Distinguish every page. */
+    const uint64_t data = RAM_BASE + 0x10000;
+    allow(&f,0,RAM_BASE,0x40000,15);
+    put64(ram_at(&f.h,end,8),data);
+    for (unsigned i=0;i<32;i++) {
+        if (i) put64(ram_at(&f.h,next+(i-1u)*8u,8),data+i*PAGE);
+        memset(ram_at(&f.h,data+i*PAGE,PAGE),(int)i+1,PAGE);
+    }
+    *ram_at(&f.h,TX1+PAGE-4,1)=0x5a;
+    rw_cmd(cmd,1,83,32,32,TX1+PAGE-4,end);
+    assert(command(&f,1,cmd)==0);
+    memset(ram_at(&f.h,data,32*PAGE),0,32*PAGE);
+    rw_cmd(cmd,2,84,32,32,RX1+PAGE-4,end);
+    assert(command(&f,1,cmd)==0);
+    assert(*ram_at(&f.h,RX1+PAGE-4,1)==0x5a);
+    for (unsigned i=0;i<32;i++) {
+        assert(*ram_at(&f.h,data+i*PAGE,1)==i+1);
+    }
+    assert(*ram_at(&f.h,data+32*PAGE-5,1)==32);
+    assert(*ram_at(&f.h,data+32*PAGE-4,1)==0);
+
+    /* Reject before disk I/O or payload DMA. Only CQEs may be written. */
+    const unsigned writes=f.h.write_calls, reads=f.h.read_calls;
+    const uint64_t bad_links[]={0, next+8, PRPLIST, IOSQ, DISALLOWED, MMIO};
+    for (unsigned i=0;i<sizeof(bad_links)/sizeof(bad_links[0]);i++) {
+        put64(ram_at(&f.h,end+8,8),bad_links[i]);
+        rw_cmd(cmd,1,90+i,1,3,TX1+2048,end);
+        assert(command(&f,1,cmd)==4);
+    }
+    put64(ram_at(&f.h,end+8,8),next);
+    const uint64_t bad_data[]={0, TX3+8, next, data, IOCQ, DISALLOWED};
+    for (unsigned i=0;i<sizeof(bad_data)/sizeof(bad_data[0]);i++) {
+        unsigned before=f.h.ram_write_calls;
+        put64(ram_at(&f.h,next+8,8),bad_data[i]);
+        rw_cmd(cmd,2,100+i,1,3,TX1+2048,end);
+        assert(command(&f,1,cmd)==4 && f.h.ram_write_calls==before+1);
+    }
+    put64(ram_at(&f.h,next,8),PRPLIST); /* full page overlaps first list */
+    put64(ram_at(&f.h,next+8,8),TX3);
+    rw_cmd(cmd,1,109,1,3,TX1+2048,end);
+    assert(command(&f,1,cmd)==4);
+    put64(ram_at(&f.h,pool+4,8),TX2);
+    put64(ram_at(&f.h,pool+12,8),TX3);
+    rw_cmd(cmd,1,110,1,2,TX1+2048,pool+4);
+    assert(command(&f,1,cmd)==4);
+    rw_cmd(cmd,1,111,1,1,TX1+2048,pool); /* direct PRP2 still page aligned */
+    assert(command(&f,1,cmd)==4);
+    assert(f.h.write_calls==writes && f.h.read_calls==reads);
+    finish(&f);
+    puts("T8015_STORAGE_OFFSET_AND_CHAINED_PRP_TESTED");
+}
+
+static void test_queue_deletion(void)
+{
+    static struct Fixture f;
+    uint8_t cmd[64];
+    setup(&f,false);
+    start_nvme(&f);
+    create_io(&f);
+    rw_cmd(cmd,2,120,0,1,RX1,0);
+    submit(&f,1,cmd);
+    cmd_init(cmd,0x00,121,0);put32(cmd+40,1);
+    submit(&f,0,cmd);
+    assert(reap(&f,0,121)==0 && f.h.irq[270]);
+    reject_write(&f,T8015_STORAGE_NVME,0x1008,4,1);
+    reject_write(&f,T8015_STORAGE_NVME,0x100c,4,2);
+    assert(reap(&f,1,120)==0 && !f.h.irq[270]);
+    cmd_init(cmd,0x04,122,0);put32(cmd+40,1);
+    assert(command(&f,0,cmd)==0);
+    reject_write(&f,T8015_STORAGE_NVME,0x100c,4,0);
+    assert(command(&f,0,cmd)==0x101); /* nonexistent CQ */
+
+    f.h_sq[1]=f.h_cq[1]=0;
+    f.h_phase[1]=true;
+    memset(ram_at(&f.h,IOCQ,64),0,64);
+    create_io(&f);
+    assert(command(&f,0,cmd)==0x10c); /* SQ still attached */
+    for (unsigned i=0;i<3;i++) {
+        rw_cmd(cmd,2,130+i,0,1,RX1,0);
+        submit(&f,1,cmd);
+    }
+    /* CQ full. The unprocessed write must be implicitly aborted, never
+     * replayed when SQ deletion is followed by CQ acknowledgments. */
+    rw_cmd(cmd,1,133,0,1,TX1,0);
+    submit(&f,1,cmd);
+    assert(f.s.q[1].sq_head!=f.s.q[1].sq_tail && !f.h.write_calls);
+    cmd_init(cmd,0x00,134,0);put32(cmd+40,1);
+    submit(&f,0,cmd);
+    assert(reap(&f,0,134)==0);
+    for (unsigned i=0;i<3;i++) {
+        assert(f.h.irq[270] && reap(&f,1,130+i)==0);
+    }
+    assert(!f.h.irq[270] && !f.h.write_calls && f.h.read_calls==4);
+    assert(command(&f,0,cmd)==0x101); /* nonexistent SQ */
+    cmd_init(cmd,0x04,135,0);put32(cmd+40,1);
+    assert(command(&f,0,cmd)==0);
+
+    /* Explicitly deleting the detached CQ also retires its IRQ source. */
+    f.h_sq[1]=f.h_cq[1]=0;
+    f.h_phase[1]=true;
+    memset(ram_at(&f.h,IOCQ,64),0,64);
+    create_io(&f);
+    rw_cmd(cmd,2,140,0,1,RX1,0);
+    submit(&f,1,cmd);
+    cmd_init(cmd,0x00,141,0);put32(cmd+40,1);
+    submit(&f,0,cmd);
+    assert(reap(&f,0,141)==0 && f.h.irq[270]);
+    cmd_init(cmd,0x04,142,0);put32(cmd+40,1);
+    assert(command(&f,0,cmd)==0);
+    reject_write(&f,T8015_STORAGE_NVME,0x100c,4,1);
+    finish(&f);
+    puts("T8015_STORAGE_SQ_DELETE_CQ_DRAIN_TESTED");
+}
+
 static void test_read_only(void)
 {
     static struct Fixture f;
@@ -438,6 +591,17 @@ static void test_max_queue_and_16k_pages(void)
     out(&f,T8015_STORAGE_NVME,0x1008,4,2);
     assert((le16(ram_at(&f.h,io_cq+16+14,2))>>1)==4 && f.h.write_calls==1);
     out(&f,T8015_STORAGE_NVME,0x100c,4,2);
+    /* A list can cross a 4 KiB boundary without chaining at MPS=16 KiB. */
+    const uint64_t list=RAM_BASE+0x14000+PAGE-8, tail=RAM_BASE+0x1c000;
+    put64(ram_at(&f.h,list,8),prp1);
+    put64(ram_at(&f.h,list+8,8),tail);
+    *ram_at(&f.h,tail,1)=0xff;
+    rw_cmd(cmd,2,74,8,5,prp0,list);
+    memcpy(ram_at(&f.h,io_sq+256,64),cmd,64);
+    out(&f,T8015_STORAGE_NVME,0x1008,4,3);
+    assert(le16(ram_at(&f.h,io_cq+32+14,2))==1 && f.h.read_calls==1);
+    assert(*ram_at(&f.h,tail,1)==0);
+    out(&f,T8015_STORAGE_NVME,0x100c,4,3);
     reject_write(&f,T8015_STORAGE_NVME,0x1008,4,16);
     finish(&f);
     puts("T8015_STORAGE_16K_PAGES_AND_MAX_DEPTH_TESTED");
@@ -447,6 +611,8 @@ int main(void)
 {
     test_mailbox_sart();
     test_nvme_roundtrip();
+    test_prp_lists();
+    test_queue_deletion();
     test_read_only();
     test_max_queue_and_16k_pages();
     return 0;
