@@ -607,6 +607,58 @@ static void test_max_queue_and_16k_pages(void)
     puts("T8015_STORAGE_16K_PAGES_AND_MAX_DEPTH_TESTED");
 }
 
+static void test_normal_shutdown(void)
+{
+    static struct Fixture f;
+    uint8_t cmd[64], expected[PAGE], actual[PAGE];
+    setup(&f,false);
+    start_nvme(&f);
+    create_io(&f);
+    fill_pattern(expected,PAGE,55);
+    memcpy(ram_at(&f.h,TX1,PAGE),expected,PAGE);
+    rw_cmd(cmd,1,150,7,1,TX1,0);
+    submit(&f,1,cmd);
+    assert(f.h.write_calls==1 && f.h.flush_calls==0 && f.h.irq[270]);
+    reject_write(&f,T8015_STORAGE_NVME,0x14,4,0x00468001); /* abrupt unsupported */
+    out(&f,T8015_STORAGE_NVME,0x14,4,0x00464001);
+    assert(in(&f,T8015_STORAGE_NVME,0x1c,4)==9 && f.h.flush_calls==1);
+    assert(f.h.irq[270] && reap(&f,1,150)==0 && !f.h.irq[270]);
+    out(&f,T8015_STORAGE_NVME,0x14,4,0x00464001); /* idempotent */
+    assert(f.h.flush_calls==1);
+    reject_write(&f,T8015_STORAGE_NVME,0x1008,4,2);
+    reject_write(&f,T8015_STORAGE_NVME,0x14,4,0x00460001);
+    assert(f.h.write_calls==1);
+    assert(fseeko(f.h.disk,7*PAGE,SEEK_SET)==0);
+    assert(fread(actual,1,PAGE,f.h.disk)==PAGE && !memcmp(expected,actual,PAGE));
+    out(&f,T8015_STORAGE_NVME,0x14,4,0);
+    assert(in(&f,T8015_STORAGE_NVME,0x1c,4)==0);
+    out(&f,T8015_STORAGE_NVME,0x14,4,0x00460001);
+    assert(in(&f,T8015_STORAGE_NVME,0x1c,4)==1);
+    f.h.fail_disk=true;
+    reject_write(&f,T8015_STORAGE_NVME,0x14,4,0x00464001);
+    assert(in(&f,T8015_STORAGE_NVME,0x1c,4)==3 && f.h.flush_calls==2);
+    reject_write(&f,T8015_STORAGE_NVME,0x14,4,0x00464001);
+    assert(f.h.flush_calls==2);
+    out(&f,T8015_STORAGE_NVME,0x14,4,0);
+    finish(&f);
+
+    setup(&f,false);
+    start_nvme(&f);
+    create_io(&f);
+    for (unsigned i=0;i<4;i++) {
+        rw_cmd(cmd,2,160+i,0,1,RX1,0);
+        submit(&f,1,cmd);
+    }
+    assert(f.s.q[1].sq_head!=f.s.q[1].sq_tail);
+    reject_write(&f,T8015_STORAGE_NVME,0x14,4,0x00464001);
+    assert(f.h.flush_calls==0 && in(&f,T8015_STORAGE_NVME,0x1c,4)==1);
+    for(unsigned i=0;i<4;i++) assert(reap(&f,1,160+i)==0);
+    out(&f,T8015_STORAGE_NVME,0x14,4,0x00464001);
+    assert(in(&f,T8015_STORAGE_NVME,0x1c,4)==9 && f.h.flush_calls==1);
+    finish(&f);
+    puts("T8015_STORAGE_NORMAL_SHUTDOWN_FLUSH_TESTED");
+}
+
 int main(void)
 {
     test_mailbox_sart();
@@ -614,6 +666,7 @@ int main(void)
     test_prp_lists();
     test_queue_deletion();
     test_read_only();
+    test_normal_shutdown();
     test_max_queue_and_16k_pages();
     return 0;
 }

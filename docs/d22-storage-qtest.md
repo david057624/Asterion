@@ -55,6 +55,20 @@ entries blocked by a full completion queue are implicitly aborted.
 Posted completions remain available until acknowledged or the host deletes
 the completion queue. IRQ 270 reflects both admin and I/O completions.
 
+## Normal controller shutdown
+
+The public [Linux Apple NVMe host driver](https://github.com/torvalds/linux/blob/master/drivers/nvme/host/apple.c)
+uses the generic NVMe normal shutdown path, which writes CC.SHN and
+polls CSTS.SHST. This synchronous test transport accepts normal shutdown
+only after submission queues are quiescent; it completes after a successful
+backend flush, leaves posted completions available for acknowledgement,
+and blocks new submissions until controller reset. Flush failure sets
+fatal status without reporting shutdown complete. Abrupt shutdown remains
+unsupported. Portable tests cover flush failure, busy queues, reset and
+completion draining; compiled QTest verifies backing-file bytes after
+normal shutdown. This is storage lifecycle behavior, not an IOP startup
+or stock guest boot claim.
+
 ## Read-only restore media regression
 
 After the independent serial boot observation, CI reuses the same prepared

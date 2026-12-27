@@ -15,6 +15,9 @@
 #define SART_VALID UINT32_C(0x0f000000)
 #define NVME_READY BIT(0)
 #define NVME_FATAL BIT(1)
+#define NVME_SHST_COMPLETE BIT(3)
+#define NVME_SHN_MASK (3u << 14)
+#define NVME_SHN_NORMAL BIT(14)
 #define FIFO_FULL BIT(16)
 #define FIFO_EMPTY BIT(17)
 
@@ -481,7 +484,7 @@ static bool process_queue(struct T8015Storage *s, unsigned id)
     unsigned stride = id ? 128u : 64u;
     /* At most one full queue worth of entries; queue geometry never changes
      * inside I/O completion. Admin commands only affect queue 1. */
-    while ((s->csts & (NVME_READY | NVME_FATAL)) == NVME_READY &&
+    while ((s->csts & (NVME_READY | NVME_FATAL | NVME_SHST_COMPLETE)) == NVME_READY &&
            q->sq_head != q->sq_tail && q->cq_pending < q->cq_size - 1u) {
         uint8_t cmd[64], cqe[16] = {0};
         uint64_t sqaddr = q->sq_addr + q->sq_head * stride;
@@ -517,7 +520,8 @@ static bool doorbell(struct T8015Storage *s, unsigned id, bool completion,
     unsigned delta, pending;
     if ((s->csts & (NVME_READY | NVME_FATAL)) != NVME_READY ||
         !q->cq_size || (!completion && !q->sq_size) ||
-        index >= (completion ? q->cq_size : q->sq_size)) return false;
+        index >= (completion ? q->cq_size : q->sq_size) ||
+        (!completion && (s->csts & NVME_SHST_COMPLETE))) return false;
     if (completion) {
         delta = (index + q->cq_size - q->cq_head) % q->cq_size;
         if (delta > q->cq_pending) return false;
@@ -583,7 +587,24 @@ static bool nvme_write(struct T8015Storage *s, uint32_t off, unsigned size, uint
     case 0x10: s->intmask &= ~v; refresh_irq(s); return true;
     case 0x14:
         if (!(v & 1u)) { nvme_disable(s); return true; }
-        if (s->cc & 1u) return s->cc == v && (s->csts & NVME_READY) != 0;
+        if (s->cc & 1u) {
+            if ((s->csts & (NVME_READY | NVME_FATAL)) != NVME_READY) return false;
+            if (s->cc == v) return true;
+            /* The host quiesces submissions before normal shutdown. Only
+             * SHN may change; do not execute blocked SQEs or pretend an
+             * abrupt shutdown is implemented. Posted CQEs may still drain. */
+            if ((s->cc & NVME_SHN_MASK) ||
+                v != (s->cc | NVME_SHN_NORMAL) ||
+                s->q[0].sq_head != s->q[0].sq_tail ||
+                s->q[1].sq_head != s->q[1].sq_tail) return false;
+            s->cc = v;
+            if (!s->ops.disk_flush(s->opaque)) {
+                s->csts |= NVME_FATAL;
+                return false;
+            }
+            s->csts |= NVME_SHST_COMPLETE;
+            return true;
+        }
         return enable_controller(s, v);
     case 0x1000: return doorbell(s, 0, false, v);
     case 0x1004: return doorbell(s, 0, true, v);

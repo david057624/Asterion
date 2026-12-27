@@ -124,6 +124,17 @@ def test(q,d,negative,read_only=False):
     assert struct.unpack_from("<HH",q.rd(IOCQ+32,16),12)==(23,9);q.wl(NVME+0x100c,3)
     assert (d/"disk.raw").read_bytes()[8*4096:9*4096]==bytes(4096)
     print("ASTERION_D22_STORAGE_QTEST_BLOCK_BACKEND_ROUNDTRIP")
+    # Write without FUA, then request real normal shutdown/flush.
+    q.wr(IOSQ+384,sqe(1,24,nsid=1,prp=TX,c10=8));q.wl(NVME+0x1008,0)
+    assert struct.unpack_from("<HH",q.rd(IOCQ+48,16),12)==(24,1)
+    assert q.rl(AIC_HW_WORD_8)&AIC_NVME
+    q.wl(NVME+0x14,0x00464001)
+    assert q.rl(NVME+0x1c)==9
+    assert q.rl(AIC_HW_WORD_8)&AIC_NVME
+    q.wl(NVME+0x100c,0);assert not q.rl(AIC_HW_WORD_8)&AIC_NVME
+    assert (d/"disk.raw").read_bytes()[8*4096:9*4096]==p
+    q.wl(NVME+0x14,0);assert q.rl(NVME+0x1c)==0
+    print("ASTERION_D22_STORAGE_QTEST_NORMAL_SHUTDOWN")
 
 def stage_restore(source, disk):
     # Never pass the original firmware path to QEMU. Only the pinned,
