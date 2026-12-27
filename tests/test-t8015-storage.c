@@ -283,6 +283,7 @@ static void test_nvme_roundtrip(void)
     assert(command(&f,0,cmd)==0);
     assert(memcmp(ram_at(&f.h,IDENT+24,30),"Asterion virtual NVM transport",30)==0);
     assert(le32(ram_at(&f.h,IDENT+516,4))==1);
+    assert(*ram_at(&f.h,IDENT+525,1)==1);
     cmd_init(cmd,0x06,2,1);put64(cmd+24,IDENT);put32(cmd+40,0);
     assert(command(&f,0,cmd)==0);
     assert(le64(ram_at(&f.h,IDENT,8))==DISK_LEN/PAGE);
@@ -659,6 +660,47 @@ static void test_normal_shutdown(void)
     puts("T8015_STORAGE_NORMAL_SHUTDOWN_FLUSH_TESTED");
 }
 
+static void test_write_cache(void)
+{
+    static struct Fixture f;
+    uint8_t cmd[64], expected[PAGE];
+    setup(&f, false); start_nvme(&f); create_io(&f);
+    cmd_init(cmd, 0x0a, 180, 0); put32(cmd+40, 6);
+    submit(&f,0,cmd);
+    assert(le32(ram_at(&f.h,ACQ+16*f.h_cq[0],4))==1 && reap(&f,0,180)==0);
+    fill_pattern(expected,PAGE,77);
+    memcpy(ram_at(&f.h,TX1,PAGE),expected,PAGE);
+    rw_cmd(cmd,1,181,7,1,TX1,0); assert(command(&f,1,cmd)==0);
+    assert(f.h.flush_calls==0);
+    cmd_init(cmd,0x09,182,0); put32(cmd+40,6);
+    f.h.fail_disk=true; assert(command(&f,0,cmd)==6);
+    assert(f.s.write_cache_enabled && f.h.flush_calls==1);
+    f.h.fail_disk=false; assert(command(&f,0,cmd)==0);
+    assert(!f.s.write_cache_enabled && f.h.flush_calls==2);
+    cmd_init(cmd,0x0a,183,0); put32(cmd+40,6);
+    submit(&f,0,cmd);
+    assert(le32(ram_at(&f.h,ACQ+16*f.h_cq[0],4))==0 && reap(&f,0,183)==0);
+    rw_cmd(cmd,1,184,8,1,TX1,0); assert(command(&f,1,cmd)==0);
+    assert(f.h.flush_calls==3);
+    cmd_init(cmd,0x09,185,0); put32(cmd+40,6); put32(cmd+44,1);
+    assert(command(&f,0,cmd)==0);
+    rw_cmd(cmd,1,186,9,1,TX1,0); assert(command(&f,1,cmd)==0);
+    assert(f.h.flush_calls==3);
+    cmd_init(cmd,0x09,187,0); put32(cmd+40,0x80000006u);
+    assert(command(&f,0,cmd)==2 && f.s.write_cache_enabled);
+    out(&f,T8015_STORAGE_NVME,0x14,4,0);
+    assert(f.s.write_cache_enabled);
+    finish(&f);
+
+    setup(&f,true); start_nvme(&f);
+    cmd_init(cmd,0x06,188,0); put64(cmd+24,IDENT); put32(cmd+40,1);
+    assert(command(&f,0,cmd)==0 && *ram_at(&f.h,IDENT+525,1)==0);
+    cmd_init(cmd,0x09,189,0); put32(cmd+40,6); put32(cmd+44,1);
+    assert(command(&f,0,cmd)==2 && !f.s.write_cache_enabled && f.h.flush_calls==0);
+    finish(&f);
+    puts("T8015_STORAGE_VOLATILE_WRITE_CACHE_TESTED");
+}
+
 int main(void)
 {
     test_mailbox_sart();
@@ -667,6 +709,7 @@ int main(void)
     test_queue_deletion();
     test_read_only();
     test_normal_shutdown();
+    test_write_cache();
     test_max_queue_and_16k_pages();
     return 0;
 }

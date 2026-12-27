@@ -111,7 +111,19 @@ def test(q,d,negative,read_only=False):
         assert (d/"disk.raw").read_bytes()==original
         print("ASTERION_D22_STORAGE_QTEST_READONLY_POLICY")
         return
-    q.wr(TX,p);q.wr(IOSQ,sqe(1,21,nsid=1,prp=TX,c10=7,c12=1<<30));q.wl(NVME+0x1008,1)
+    def admin(slot,phase,cmd,cid):
+        q.wr(ASQ+64*slot,cmd);q.wl(NVME+0x1000,1-slot)
+        cqe=q.rd(ACQ+16*slot,16)
+        assert struct.unpack_from("<HH",cqe,12)==(cid,phase)
+        q.wl(NVME+0x1004,1-slot)
+        return struct.unpack_from("<I",cqe)[0]
+    admin(0,0,sqe(6,101,prp=TX,c10=1),101)
+    assert q.rd(TX,526)[525]==1
+    assert admin(1,0,sqe(0x0a,102,c10=6),102)==1
+    admin(0,1,sqe(0x09,103,c10=6),103)
+    assert admin(1,1,sqe(0x0a,104,c10=6),104)==0
+    # No FUA: disabled cache requires persistence callback before completion.
+    q.wr(TX,p);q.wr(IOSQ,sqe(1,21,nsid=1,prp=TX,c10=7));q.wl(NVME+0x1008,1)
     assert struct.unpack_from("<HH",q.rd(IOCQ,16),12)==(21,1)
     assert q.rl(AIC_HW_WORD_8)&AIC_NVME
     q.wl(NVME+0x100c,1);assert not q.rl(AIC_HW_WORD_8)&AIC_NVME
@@ -124,6 +136,9 @@ def test(q,d,negative,read_only=False):
     assert struct.unpack_from("<HH",q.rd(IOCQ+32,16),12)==(23,9);q.wl(NVME+0x100c,3)
     assert (d/"disk.raw").read_bytes()[8*4096:9*4096]==bytes(4096)
     print("ASTERION_D22_STORAGE_QTEST_BLOCK_BACKEND_ROUNDTRIP")
+    admin(0,0,sqe(0x09,105,c10=6,c11=1),105)
+    assert admin(1,0,sqe(0x0a,106,c10=6),106)==1
+    print("ASTERION_D22_STORAGE_QTEST_VOLATILE_WRITE_CACHE")
     # Write without FUA, then request real normal shutdown/flush.
     q.wr(IOSQ+384,sqe(1,24,nsid=1,prp=TX,c10=8));q.wl(NVME+0x1008,0)
     assert struct.unpack_from("<HH",q.rd(IOCQ+48,16),12)==(24,1)

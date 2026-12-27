@@ -55,6 +55,18 @@ entries blocked by a full completion queue are implicitly aborted.
 Posted completions remain available until acknowledged or the host deletes
 the completion queue. IRQ 270 reflects both admin and I/O completions.
 
+## Volatile write cache
+
+The writable fixture explicitly advertises a volatile write cache, matching
+ordinary NVMe host cache-control semantics. Get/Set Features FID 6 reports
+the actual policy; disabling requires a successful backend flush, and
+writes then flush before completion even without FUA. Reset restores the
+default enabled policy. Read-only fixtures advertise no writable cache.
+Portable tests check the callback counts and error path; QTest checks
+the reported policy and backing-file content, not power-loss durability.
+See [Linux NVMe Identify controller layout](https://github.com/torvalds/linux/blob/master/include/linux/nvme.h)
+and [block writeback cache control](https://github.com/torvalds/linux/blob/master/Documentation/block/writeback_cache_control.rst).
+
 ## Normal controller shutdown
 
 The public [Linux Apple NVMe host driver](https://github.com/torvalds/linux/blob/master/drivers/nvme/host/apple.c)

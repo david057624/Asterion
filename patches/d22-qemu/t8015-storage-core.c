@@ -141,6 +141,7 @@ static void nvme_disable(struct T8015Storage *s)
 {
     memset(s->q, 0, sizeof(s->q));
     s->cc = 0; s->csts = 0; s->intmask = 0;
+    s->write_cache_enabled = !s->read_only;
     refresh_irq(s);
 }
 void t8015_storage_reset(struct T8015Storage *s)
@@ -378,6 +379,7 @@ static unsigned identify(struct T8015Storage *s, const uint8_t *cmd)
         put32(id + 80, UINT32_C(0x00010300));
         id[512] = 0x66; id[513] = 0x44; /* 64-byte command + 16-byte CQE */
         put32(id + 516, 1); /* NN: one namespace */
+        id[525] = s->read_only ? 0 : 1; /* VWC present on writable backend */
     } else if (cns == 2u) {
         if (nsid == 0u) {
             put32(id, 1);
@@ -435,6 +437,25 @@ static unsigned run_admin(struct T8015Storage *s, const uint8_t *cmd,
         return SC_OK;
     case 0x09: /* Set Features */
     case 0x0a: /* Get Features */
+        if ((cdw10 & 0xffu) == 6u) { /* Volatile Write Cache */
+            if (s->read_only || get32(cmd + 4)) return SC_FIELD;
+            if (cmd[0] == 0x09) {
+                if (cdw10 != 6u || cdw11 > 1u) return SC_FIELD;
+                /* Do not acknowledge cache disable until pending writes flush. */
+                if (!cdw11 && s->write_cache_enabled &&
+                    !s->ops.disk_flush(s->opaque)) return SC_INTERNAL;
+                s->write_cache_enabled = cdw11 != 0;
+            } else {
+                if (cdw11) return SC_FIELD;
+                switch (cdw10) {
+                case 6u: *result = s->write_cache_enabled; break;
+                case 0x106u: *result = 1; break; /* default enabled */
+                case 0x306u: *result = BIT(2); break; /* changeable, not saveable */
+                default: return SC_FIELD;
+                }
+            }
+            return SC_OK;
+        }
         if ((cdw10 & 0xffu) != 7u) return SC_FIELD;
         /* Queue number fields are zero-based. Never promise >one. */
         *result = 0; return SC_OK;
@@ -470,7 +491,8 @@ static unsigned run_io(struct T8015Storage *s, const uint8_t *cmd)
     if (is_write) {
         if (!transfer_prps(s, seg, count, false)) return SC_TRANSFER;
         if (!s->ops.disk_write(s->opaque, off, s->transfer, (size_t)len) ||
-            ((cdw12 & BIT(30)) && !s->ops.disk_flush(s->opaque))) return SC_INTERNAL;
+            ((!s->write_cache_enabled || (cdw12 & BIT(30))) &&
+             !s->ops.disk_flush(s->opaque))) return SC_INTERNAL;
     } else {
         if (!s->ops.disk_read(s->opaque, off, s->transfer, (size_t)len)) return SC_INTERNAL;
         if (!transfer_prps(s, seg, count, true)) return SC_TRANSFER;

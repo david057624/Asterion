@@ -45,7 +45,7 @@ struct T8015Storage {
     void *opaque;
     uint64_t bytes;
     unsigned lba_shift;
-    bool read_only, transport_ready;
+    bool read_only, transport_ready, write_cache_enabled;
     uint32_t sart_cfg[16], sart_page[16];
     struct T8015StorageFifo tx, rx;
     uint64_t send0;
